@@ -1,0 +1,14 @@
+export { toBase64Url, fromBase64Url } from "./base64.js";
+export { KeyauthError, type KeyauthErrorCode } from "./errors.js";
+export {
+  accountId,
+  ALGORITHMS,
+  authMessage,
+  DEFAULT_ALGORITHM,
+  generateSeed,
+  parsePublicKey,
+  seedToKeys,
+  signMessage,
+  verifySignature,
+  type Algorithm,
+} from "./keys.js";

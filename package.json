@@ -1,0 +1,51 @@
+{
+  "name": "@norastech/keyauth",
+  "version": "0.1.0",
+  "description": "Accounts that exist the moment someone lands on your site: a key in the browser is the account, no sign-up form, no password",
+  "type": "module",
+  "license": "MIT",
+  "author": "Kerem Noras",
+  "files": ["dist"],
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./passkey": {
+      "types": "./dist/passkey.d.ts",
+      "default": "./dist/passkey.js"
+    },
+    "./recovery-phrase": {
+      "types": "./dist/recovery-phrase.d.ts",
+      "default": "./dist/recovery-phrase.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "@types/node": "22",
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.0"
+  }
+}
