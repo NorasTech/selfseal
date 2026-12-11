@@ -4,6 +4,7 @@ export {
   accountId,
   ALGORITHMS,
   authMessage,
+  canonicalPublicKey,
   DEFAULT_ALGORITHM,
   generateSeed,
   parsePublicKey,

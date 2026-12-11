@@ -7,7 +7,7 @@ a key generated in the browser **is** the account. Post-quantum (ML-DSA-65, FIPS
 // app.tsx: on page load
 import { ensureAccount } from "@norastech/keyauth/client";
 
-const { created, user } = await ensureAccount(); // first visit: account created; later visits: signed in
+const { created, user } = await ensureAccount({ app: "myapp" }); // first visit: account created; later: signed in
 ```
 
 That is the whole sign-up. The key stays in this browser; the server only ever sees its public half
@@ -38,7 +38,7 @@ return Response.json({ nonce: await createChallenge(store) });
 // POST /api/auth/register  (and /login: the same proof, then look the account up instead of creating it)
 const proof = await proveKey(store, await req.json(), { app });
 if (!proof.ok) return Response.json({ error: proof.reason }, { status: proof.reason === "bad-request" ? 400 : 401 });
-const user = await db.createUser({ id: proof.accountId, publicKey: proof.publicKey }); // login: 404 when not found
+const user = await db.createUser({ accountId: proof.accountId, publicKey: proof.publicKey }); // login: 404 when not found
 const { token, expiresAt } = await createSession(store, user.id);
 // set `token` as an httpOnly cookie; read it back with sessionUser(store, token)
 
@@ -68,7 +68,11 @@ CREATE TABLE vaults (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, iv T
 | `signOut(opts)` | ends the session and forgets the key here |
 | `storedSeed(opts)` | the key in this browser, to show or back up |
 
-Options: `basePath` (default `/api/auth`), `app`, `algorithm`, `storage`, `fetch`.
+Options: `basePath` (default `/api/auth`), `app`, `algorithm`, `storage`, `storageKey`, `fetch`.
+
+`ensureAccount` is safe to call from several places at once (React StrictMode, two tabs): they share
+one sign-up. It checks storage is writable before creating anything. `signIn` replaces the key this
+browser holds, usually the account made on arrival: offer a backup of `storedSeed()` first if it matters.
 
 ## Backups
 
@@ -84,6 +88,16 @@ Options: `basePath` (default `/api/auth`), `app`, `algorithm`, `storage`, `fetch
 
 Public keys are tagged (`ml-dsa-65:…`); an untagged key is read as ed25519. `accountId(publicKey)` gives a
 short stable id (SHA-256) to store and put in URLs. One seed derives an independent key per algorithm.
+
+## Security notes
+
+- Rate-limit `/challenge` and `/register` per IP: each call writes a row.
+- Accept `/login` and `/register` only as `application/json` from your own origin (check `Origin` or
+  `Sec-Fetch-Site`), or a cross-site form can sign a visitor into another account.
+- Session cookie: `HttpOnly`, `Secure`, `SameSite=Lax`.
+- The seed sits in `localStorage`, so an XSS bug can read it. Keep a strict CSP, and give users a backup (words or passkey).
+- `proveKey` returns the canonical key: store that, not the request's string. Key your users by your own
+  id and keep `accountId` as a unique column, so a key can be replaced later.
 
 Errors are `KeyauthError` with a stable `code` (and `detail`), so you can word them in your own language.
 

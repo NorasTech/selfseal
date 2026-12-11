@@ -2,7 +2,7 @@
 // you provide (three small async interfaces; any database fits). Isomorphic WebCrypto, no node: imports.
 import { randomToken, sha256 } from "./base64.js";
 import { KeyauthError } from "./errors.js";
-import { accountId, authMessage, verifySignature } from "./keys.js";
+import { accountId, authMessage, canonicalPublicKey, verifySignature } from "./keys.js";
 
 export type UserId = string | number;
 type Clock = { now?: () => number };
@@ -53,7 +53,8 @@ export async function proveKey(store: ChallengeStore, body: unknown, { now = Dat
   const expiresAt = await store.takeChallenge(b.nonce);
   if (expiresAt === null || expiresAt < now()) return { ok: false, reason: "expired" };
   if (!(await verifySignature(b.publicKey, authMessage(b.nonce, app), b.signature))) return { ok: false, reason: "invalid-signature" };
-  return { ok: true, publicKey: b.publicKey, accountId: await accountId(b.publicKey) };
+  // Store this form, not the client's string: one key, one spelling.
+  return { ok: true, publicKey: canonicalPublicKey(b.publicKey), accountId: await accountId(b.publicKey) };
 }
 
 /** The token goes to the client (cookie or bearer); the store keeps only its SHA-256. */

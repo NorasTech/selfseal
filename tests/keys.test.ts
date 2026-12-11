@@ -105,3 +105,19 @@ describe("keys", () => {
     expect(authMessage("n", "legacy")).toBe("legacy-auth:v1:n");
   });
 });
+
+describe("strict encoding", () => {
+  test("base64url rejects other alphabets, padding and non-canonical trailing bits", async () => {
+    const { fromBase64Url } = await import("../src/index.js");
+    expect(() => fromBase64Url("ab+/")).toThrow();
+    expect(() => fromBase64Url("AQ==")).toThrow();
+    expect(() => fromBase64Url("AR")).toThrow(); // 0x01 is "AQ"; "AR" sets discarded bits
+    expect(() => fromBase64Url("A Q")).toThrow();
+    expect(fromBase64Url("AQ")).toEqual(new Uint8Array([1]));
+  });
+
+  test("a key in a second spelling is not accepted as a different string for the same key", async () => {
+    const { publicKey } = await seedToKeys(generateSeed(), "ed25519");
+    expect(() => parsePublicKey(publicKey.replace(/-/g, "+"))).toThrow();
+  });
+});

@@ -113,3 +113,40 @@ describe("moving to another device", () => {
     expect(res.created).toBe(true);
   });
 });
+
+describe("hardening", () => {
+  test("two calls at once (two tabs, a double-run effect) make one account, not two", async () => {
+    const server = testServer();
+    const [a, b] = await Promise.all([ensureAccount<{ id: string }>({ fetch: server.fetch, storage }), ensureAccount<{ id: string }>({ fetch: server.fetch, storage })]);
+    expect(server.accounts.size).toBe(1);
+    expect(a.user.id).toBe(b.user.id);
+  });
+
+  test("storage that can't be written stops before any account is made", async () => {
+    const server = testServer();
+    const broken = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); }, removeItem: () => {} } as unknown as Storage;
+    await expect(ensureAccount({ fetch: server.fetch, storage: broken })).rejects.toThrow();
+    expect(server.accounts.size).toBe(0);
+  });
+
+  test("an empty stored value counts as no key", async () => {
+    const server = testServer();
+    storage.setItem("keyauth.seed", "");
+    expect((await ensureAccount({ fetch: server.fetch, storage })).created).toBe(true);
+  });
+
+  test("the account's algorithm is remembered, so a later default doesn't fork a second account", async () => {
+    const server = testServer();
+    const first = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage, algorithm: "ed25519" });
+    const again = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
+    expect(again).toEqual({ created: false, user: first.user });
+    expect(server.accounts.size).toBe(1);
+  });
+
+  test("storageKey keeps the key under the app's own name", async () => {
+    const server = testServer();
+    await ensureAccount({ fetch: server.fetch, storage, storageKey: "myapp.seed" });
+    expect(storage.getItem("myapp.seed")).not.toBeNull();
+    expect(storedSeed({ storage, storageKey: "myapp.seed" })).toBe(storage.getItem("myapp.seed"));
+  });
+});

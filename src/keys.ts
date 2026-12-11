@@ -11,6 +11,7 @@ export type Algorithm = (typeof ALGORITHMS)[number];
 export const DEFAULT_ALGORITHM: Algorithm = "ml-dsa-65";
 
 const PUBLIC_KEY_BYTES: Record<Algorithm, number> = { "ml-dsa-65": 1952, ed25519: 32 };
+const SIGNATURE_BYTES: Record<Algorithm, number> = { "ml-dsa-65": 3309, ed25519: 64 };
 const PKCS8_ED25519_PREFIX = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
 
 /** Domain-separated so a signature can never be replayed as anything but a sign-in to this app. */
@@ -87,23 +88,33 @@ export function parsePublicKey(publicKey: string): { algorithm: Algorithm; bytes
   return { algorithm, bytes };
 }
 
-/** A malformed key or signature is a failed verification, never an exception. */
+/** The one stored form of a key: tagged and canonically encoded. Throws on a malformed key. */
+export function canonicalPublicKey(publicKey: string): string {
+  const { algorithm, bytes } = parsePublicKey(publicKey);
+  return tag(algorithm, bytes);
+}
+
+/**
+ * A malformed key or signature is a failed verification, never an exception. A runtime fault
+ * (say, WebCrypto without Ed25519) still throws, so a misconfigured server is not read as bad signatures.
+ */
 export async function verifySignature(publicKey: string, message: string, signature: string): Promise<boolean> {
+  let algorithm: Algorithm, bytes: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>;
   try {
-    const { algorithm, bytes } = parsePublicKey(publicKey);
-    const sig = fromBase64Url(signature);
-    if (algorithm === "ed25519") {
-      const key = await crypto.subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]);
-      return await crypto.subtle.verify({ name: "Ed25519" }, key, sig, utf8(message));
-    }
-    return ml_dsa65.verify(sig, utf8(message), bytes);
+    ({ algorithm, bytes } = parsePublicKey(publicKey));
+    sig = fromBase64Url(signature);
   } catch {
     return false;
   }
+  if (sig.length !== SIGNATURE_BYTES[algorithm]) return false;
+  if (algorithm === "ed25519") {
+    const key = await crypto.subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]);
+    return crypto.subtle.verify({ name: "Ed25519" }, key, sig, utf8(message));
+  }
+  return ml_dsa65.verify(sig, utf8(message), bytes);
 }
 
 /** A short, URL-safe, stable id for an account's key (SHA-256 of the tagged key); untagged and tagged ed25519 keys share it. */
 export async function accountId(publicKey: string): Promise<string> {
-  const { algorithm, bytes } = parsePublicKey(publicKey);
-  return sha256(tag(algorithm, bytes));
+  return sha256(canonicalPublicKey(publicKey));
 }

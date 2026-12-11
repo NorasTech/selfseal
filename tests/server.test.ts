@@ -151,3 +151,15 @@ describe("vault crypto", () => {
     await expect(openSeed(vault, prf, { app: "b" })).rejects.toThrow();
   });
 });
+
+describe("canonical keys", () => {
+  test("proveKey hands back the canonical tagged key, whatever spelling the client sent", async () => {
+    const store = memoryStore();
+    const seed = generateSeed();
+    const { publicKey } = await seedToKeys(seed, "ed25519");
+    const bare = publicKey.slice("ed25519:".length);
+    const nonce = await createChallenge(store);
+    const res = await proveKey(store, { publicKey: bare, nonce, signature: await signMessage(seed, authMessage(nonce), "ed25519") });
+    expect(res.ok && res.publicKey).toBe(publicKey);
+  });
+});
