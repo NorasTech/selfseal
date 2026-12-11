@@ -99,18 +99,17 @@ export function canonicalPublicKey(publicKey: string): string {
  * (say, WebCrypto without Ed25519) still throws, so a misconfigured server is not read as bad signatures.
  */
 export async function verifySignature(publicKey: string, message: string, signature: string): Promise<boolean> {
-  let algorithm: Algorithm, bytes: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>;
+  let algorithm: Algorithm, bytes: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>, edKey: CryptoKey | undefined;
   try {
     ({ algorithm, bytes } = parsePublicKey(publicKey));
     sig = fromBase64Url(signature);
+    // A runtime may reject 32 bytes that aren't a curve point: that is a bad key, not a fault.
+    if (algorithm === "ed25519") edKey = await crypto.subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]);
   } catch {
     return false;
   }
   if (sig.length !== SIGNATURE_BYTES[algorithm]) return false;
-  if (algorithm === "ed25519") {
-    const key = await crypto.subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]);
-    return crypto.subtle.verify({ name: "Ed25519" }, key, sig, utf8(message));
-  }
+  if (edKey) return crypto.subtle.verify({ name: "Ed25519" }, edKey, sig, utf8(message));
   return ml_dsa65.verify(sig, utf8(message), bytes);
 }
 

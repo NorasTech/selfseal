@@ -36,6 +36,8 @@ async function post<T>(o: ClientOptions, route: string, body?: unknown): Promise
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
+    // A hung request would hold the sign-up lock for every tab.
+    signal: AbortSignal.timeout(15_000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new KeyauthHttpError(typeof data?.error === "string" ? data.error : `HTTP ${res.status}`, res.status, data);
@@ -51,15 +53,16 @@ async function signedChallenge(seed: string, algorithm: Algorithm, o: ClientOpti
 /** The seed in this browser, to show or back up; null when there is none. */
 export const storedSeed = (o: Pick<ClientOptions, "storage" | "storageKey"> = {}): string | null => storageOf(o).getItem(keyOf(o)) || null;
 
-// Seeds stored before the algorithm was recorded are ed25519.
+// A seed with no recorded algorithm predates this library (an app's own ed25519 key, adopted via storageKey).
 const storedAlgorithm = (o: ClientOptions): Algorithm => {
   const a = storageOf(o).getItem(`${keyOf(o)}.algorithm`);
   return (ALGORITHMS as readonly string[]).includes(a ?? "") ? (a as Algorithm) : "ed25519";
 };
 
 function store(o: ClientOptions, seed: string, algorithm: Algorithm) {
-  storageOf(o).setItem(keyOf(o), seed);
+  // Algorithm first: readers treat the seed as the sign that an account exists.
   storageOf(o).setItem(`${keyOf(o)}.algorithm`, algorithm);
+  storageOf(o).setItem(keyOf(o), seed);
 }
 
 // Fail before an account exists if the seed could not be kept (quota, private mode, sandboxed frame).
@@ -115,10 +118,12 @@ export async function signIn<User = unknown>(input: string, o: ClientOptions = {
   // The wordlist loads only when words were entered; a key has no spaces.
   const seed = /\s/.test(input.trim()) ? await (await import("./recovery-phrase.js")).wordsToSeed(input) : input.trim();
   const algorithm = o.algorithm ?? DEFAULT_ALGORITHM;
-  assertWritable(o);
-  const user = await post<User>(o, "login", await signedChallenge(seed, algorithm, o));
-  store(o, seed, algorithm);
-  return user;
+  return exclusive(o, async () => {
+    assertWritable(o);
+    const user = await post<User>(o, "login", await signedChallenge(seed, algorithm, o));
+    store(o, seed, algorithm);
+    return user;
+  });
 }
 
 /** Ends the session and forgets the seed in this browser. Without a backup, the account is gone for this device. */
