@@ -101,6 +101,11 @@ One seed derives an independent key per algorithm. An untagged public key is rea
 - `useAccount()` for React, and ready-made pieces for showing and checking the 24 words.
 - WebCrypto's own ML-DSA once browsers and runtimes ship it, replacing the JavaScript implementation.
 
+## For coding agents
+
+[`skills/selfseal/SKILL.md`](skills/selfseal/SKILL.md) is an agent skill for wiring selfseal into an
+app: `npx skills add NorasTech/selfseal`.
+
 ## Notes
 
 - Runs in browsers, Node 22.13+, Bun and workers.
