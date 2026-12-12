@@ -9,7 +9,9 @@ export type KeyauthErrorCode =
   | "invalid-vault"
   | "vault-owned"
   | "passkey-cancelled"
-  | "passkey-unsupported";
+  | "passkey-unsupported"
+  | "storage-unavailable"
+  | "no-key";
 
 const TEXT: Record<KeyauthErrorCode, (detail?: string) => string> = {
   "invalid-seed": () => "Invalid key: it must be 32 bytes",
@@ -22,6 +24,8 @@ const TEXT: Record<KeyauthErrorCode, (detail?: string) => string> = {
   "vault-owned": () => "This passkey belongs to another account",
   "passkey-cancelled": () => "No passkey was chosen",
   "passkey-unsupported": () => "This device's passkey can't protect your key; save it to your password manager instead",
+  "storage-unavailable": () => "This browser can't keep your key here (private mode or storage turned off)",
+  "no-key": () => "There is no key in this browser",
 };
 
 export class KeyauthError extends Error {

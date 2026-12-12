@@ -54,8 +54,8 @@ async function prfFromAssertion(app: string | undefined, allowId?: ArrayBuffer):
   return { credentialId: toBase64Url(new Uint8Array(cred.rawId)), prf };
 }
 
-/** Creates a passkey for this account and returns the sealed seed; POST it to your vault route (see server putVault). */
-export async function protectWithPasskey(seed: string, o: AppOption & { rpName: string; userName: string }): Promise<VaultBlob> {
+/** Creates a passkey and seals the seed under it. `prf` is returned so the caller can check the seal opens. */
+export async function createPasskeyVault(seed: string, o: AppOption & { rpName: string; userName: string }): Promise<{ vault: VaultBlob; prf: ArrayBuffer }> {
   const cred = (await navigator.credentials.create({
     publicKey: {
       rp: { name: o.rpName, id: location.hostname },
@@ -73,7 +73,23 @@ export async function protectWithPasskey(seed: string, o: AppOption & { rpName: 
   if ((cred.getClientExtensionResults() as PrfResults).prf?.enabled === false) throw new KeyauthError("passkey-unsupported");
   // Some platforms only return PRF output on an assertion, not at creation.
   const prf = prfOf(cred) ?? (await prfFromAssertion(o.app, cred.rawId)).prf;
-  return { credentialId: toBase64Url(new Uint8Array(cred.rawId)), ...(await sealSeed(seed, prf, o)) };
+  return { vault: { credentialId: toBase64Url(new Uint8Array(cred.rawId)), ...(await sealSeed(seed, prf, o)) }, prf };
+}
+
+/** Creates a passkey for this account and returns the sealed seed; POST it to your vault route (see server putVault). */
+export async function protectWithPasskey(seed: string, o: AppOption & { rpName: string; userName: string }): Promise<VaultBlob> {
+  return (await createPasskeyVault(seed, o)).vault;
+}
+
+/** Opens a vault with the one passkey that sealed it (asks for that passkey by id). */
+export async function openWithPasskey(vault: VaultBlob, o: AppOption = {}): Promise<string> {
+  const { prf } = await prfFromAssertion(o.app, fromBase64Url(vault.credentialId).buffer as ArrayBuffer);
+  return openSeed(vault, prf, o);
+}
+
+/** Lets the visitor pick any passkey for this site; returns its id and PRF output (for a vault fetched by that id). */
+export async function pickPasskey(o: AppOption = {}): Promise<{ credentialId: string; prf: ArrayBuffer }> {
+  return prfFromAssertion(o.app);
 }
 
 /** Picks a passkey on this device, fetches its vault through `fetchVault`, and decrypts the seed locally. */

@@ -109,13 +109,13 @@ const fail = (error: string, status: number, headers?: HeadersInit) => json({ er
 
 // Behind a TLS-terminating proxy the request URL says http; the proxy's header says what the browser used.
 const isHttps = (r: Request) => new URL(r.url).protocol === "https:" || r.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
-const COOKIES = ["__Host-keyauth", "keyauth"] as const;
-
-// Both names are read: a cookie set before the proxy started sending x-forwarded-proto still counts.
+// Over https only the __Host- name counts: a sibling subdomain can plant a plain "keyauth" cookie
+// on this host, but not a __Host- one.
 function readCookie(r: Request): string | null {
+  const name = isHttps(r) ? "__Host-keyauth" : "keyauth";
   for (const part of (r.headers.get("cookie") ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
-    if ((COOKIES as readonly string[]).includes(k) && v.join("=")) return v.join("=");
+    if (k === name && v.join("=")) return v.join("=");
   }
   return null;
 }
@@ -164,14 +164,25 @@ export function createKeyauth(o: KeyauthOptions) {
   }
 
   async function limited(bucket: Bucket, r: Request, peer?: Peer): Promise<Response | null> {
-    const key = limit && clientAddress(r, peer);
-    if (!key) return null; // no address to count by: one shared bucket would let anyone lock everyone out
-    const wait = await limit!(bucket, key);
+    if (!limit) return null;
+    const key = clientAddress(r, peer);
+    // One shared bucket would let anyone lock everyone out, and none would be no limit at all: say so.
+    if (!key)
+      throw new Error(
+        "keyauth: rate limits need the client address. Behind a proxy pass trustProxy (the header it sets); under Bun.serve pass the server: auth.handle(req, server); or turn limits off with rateLimit: false.",
+      );
+    const wait = await limit(bucket, key);
     return wait > 0 ? fail("rate-limited", 429, { "retry-after": String(wait) }) : null;
   }
 
   async function openSession(r: Request, account: Account, tokenMode: boolean, status: number): Promise<Response> {
     const { token, expiresAt } = await createSession(o.store, account.id, { ttlMs: ttl });
+    // A rotation that landed between the proof and this save would leave a session for a retired
+    // key; checked after saving, so the rotation's own cleanup covers the other order.
+    if ((await o.store.accountById(account.id))?.accountId !== account.accountId) {
+      await endSession(o.store, token);
+      return fail("key-replaced", 410);
+    }
     if (tokenMode) return json({ user: view(account), token, expiresAt }, status);
     // Signing in replaces whatever session this browser held.
     const old = readCookie(r);

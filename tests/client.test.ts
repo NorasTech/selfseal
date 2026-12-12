@@ -1,152 +1,174 @@
-import { beforeEach, describe, expect, test } from "bun:test";
-import { ensureAccount, signIn, signOut, storedSeed } from "../src/client.js";
-import { createChallenge, memoryStore, proveKey } from "../src/server.js";
-import { seedToKeys } from "../src/index.js";
+import { describe, expect, test } from "bun:test";
+import { ensureAccount, exportKey, hasAccount, KeyauthHttpError, rotateKey, signIn, signOut, type SeedStore } from "../src/client.js";
+import { accountId, generateSeed, seedToKeys } from "../src/index.js";
 import { seedToWords } from "../src/recovery-phrase.js";
+import { browser, site } from "./helpers.js";
 
-// A real in-process server built from the library's own server half: only HTTP is skipped.
-function testServer() {
-  const store = memoryStore<string>();
-  const accounts = new Map<string, { extra: unknown }>();
-  const calls: string[] = [];
-  const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = String(input);
-    calls.push(path);
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    const reply = (status: number, data: unknown) => new Response(JSON.stringify(data), { status });
-    if (path === "/api/auth/challenge") return reply(200, { nonce: await createChallenge(store) });
-    if (path === "/api/auth/logout") return reply(200, { ok: true });
-    const proof = await proveKey(store, body);
-    if (!proof.ok) return reply(401, { error: proof.reason });
-    if (path === "/api/auth/register") {
-      if (accounts.has(proof.accountId)) return reply(409, { error: "taken" });
-      const { publicKey: _p, nonce: _n, signature: _s, ...extra } = body;
-      accounts.set(proof.accountId, { extra });
-      return reply(201, { id: proof.accountId });
-    }
-    if (path === "/api/auth/login") return accounts.has(proof.accountId) ? reply(200, { id: proof.accountId }) : reply(404, { error: "no account" });
-    return reply(404, {});
-  };
-  return { fetch: fetch as typeof globalThis.fetch, accounts, calls };
-}
-
-let storage: Storage;
-beforeEach(() => {
-  const m = new Map<string, string>();
-  storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) } as Storage;
-});
+const idOf = async (b: ReturnType<typeof browser>) => (await b.me())?.id;
 
 describe("account on arrival", () => {
-  test("the first visit creates an account with no form, and keeps its key in this browser", async () => {
-    const server = testServer();
-    const res = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    expect(res.created).toBe(true);
-    expect(server.accounts.has(res.user.id)).toBe(true);
-    expect(storedSeed({ storage })).not.toBeNull();
+  test("the first visit creates an ml-dsa-65 account and keeps its key; a reload answers from the session", async () => {
+    const b = browser();
+    const res = await ensureAccount<{ id: string }>(b.client);
+    expect(res.state).toBe("created");
+    const rec = await b.seeds.read();
+    expect(rec?.kind === "seed" && rec.algorithm).toBe("ml-dsa-65");
+    const calls: string[] = [];
+    const spy = { ...b.client, fetch: ((i: RequestInfo | URL, init?: RequestInit) => (calls.push(String(i)), b.fetch(i, init))) as typeof fetch };
+    expect(await ensureAccount(spy)).toEqual({ state: "signed-in", user: res.user! });
+    expect(calls).toEqual(["/api/auth/session"]); // nothing signed while the session lives
   });
 
-  test("a return visit signs into the same account instead of making another", async () => {
-    const server = testServer();
-    const first = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    const again = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    expect(again).toEqual({ created: false, user: first.user });
-    expect(server.accounts.size).toBe(1);
+  test("with the session gone, the stored key signs in to the same account", async () => {
+    const s = site();
+    const b = browser(s);
+    const first = await ensureAccount<{ id: string }>(b.client);
+    const fresh = { ...browser(s).client, store: b.seeds }; // same key, no cookie
+    expect(await ensureAccount(fresh)).toEqual({ state: "signed-in", user: first.user! });
   });
 
-  test("a stored key the server no longer knows is registered again, keeping the same identity", async () => {
-    const server = testServer();
-    const first = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    server.accounts.clear();
-    const again = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    expect(again).toEqual({ created: true, user: first.user });
+  test("one-click: nothing happens until asked; hasAccount tells a returning visitor apart", async () => {
+    const b = browser();
+    expect(await hasAccount(b.client)).toBe(false);
+    await ensureAccount(b.client);
+    expect(await hasAccount(b.client)).toBe(true);
   });
 
-  test("extra registration fields (a bot check, a name) reach the server", async () => {
-    const server = testServer();
-    const res = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage, register: { nickname: "ada", captcha: "t" } });
-    expect(server.accounts.get(res.user.id)?.extra).toEqual({ nickname: "ada", captcha: "t" });
-  });
-
-  test("a failed registration keeps nothing, so the next visit starts clean", async () => {
-    const server = testServer();
-    const failing = (async (input: RequestInfo | URL, init?: RequestInit) =>
-      String(input).endsWith("/register") ? new Response(JSON.stringify({ error: "captcha failed" }), { status: 403 }) : server.fetch(input, init)) as typeof fetch;
-    const err = await ensureAccount({ fetch: failing, storage }).catch((e) => e);
+  test("a failed sign-up keeps the key and retries with it, never making a second account", async () => {
+    const s = site({ onRegister: ({ body }) => (body.captcha === "ok" ? undefined : Response.json({ error: "captcha" }, { status: 403 })) });
+    const b = browser(s);
+    const err = await ensureAccount({ ...b.client, register: { captcha: "no" } }).catch((e) => e);
     expect(err.status).toBe(403);
-    expect(err.message).toBe("captcha failed");
-    expect(storedSeed({ storage })).toBeNull();
+    const kept = await b.seeds.read();
+    await ensureAccount({ ...b.client, register: { captcha: "ok" } });
+    expect(await b.seeds.read()).toEqual(kept);
+    expect(s.store.size().accounts).toBe(1);
   });
 
-  test("basePath points every call at the app's own routes", async () => {
-    const server = testServer();
-    const prefixed = ((input: RequestInfo | URL, init?: RequestInit) => server.fetch(String(input).replace("/auth/v2", "/api/auth"), init)) as typeof fetch;
-    await ensureAccount({ fetch: prefixed, storage, basePath: "/auth/v2" });
-    expect(server.accounts.size).toBe(1);
+  test("two calls at once (two tabs, a double-run effect) make one account", async () => {
+    const s = site();
+    const b = browser(s);
+    const [x, y] = await Promise.all([ensureAccount<{ id: string }>(b.client), ensureAccount<{ id: string }>(b.client)]);
+    expect(x.user).toEqual(y.user);
+    expect(s.store.size().accounts).toBe(1);
+  });
+
+  test("a store that can't keep a key stops before any account exists", async () => {
+    const s = site();
+    const broken: SeedStore = { name: "x", read: async () => null, write: async () => { throw new Error("QuotaExceededError"); }, clear: async () => {} };
+    await expect(ensureAccount({ ...browser(s).client, store: broken })).rejects.toThrow("Quota");
+    expect(s.store.size().accounts).toBe(0);
+  });
+
+  test("an ed25519 key from before this library keeps working (no algorithm means ed25519)", async () => {
+    const b = browser();
+    await ensureAccount({ ...b.client, algorithm: "ed25519" });
+    const rec = await b.seeds.read();
+    expect(rec?.kind === "seed" && rec.algorithm).toBe("ed25519");
+    await signOut(b.client).catch(() => {});
   });
 });
 
-describe("moving to another device", () => {
-  test("the 24 words or the raw key sign in as the same account there", async () => {
-    const server = testServer();
-    const first = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    const seed = storedSeed({ storage })!;
-    await signOut({ fetch: server.fetch, storage });
-    expect(storedSeed({ storage })).toBeNull();
-    expect((await signIn<{ id: string }>((await seedToWords(seed)).join(" "), { fetch: server.fetch, storage })).id).toBe(first.user.id);
-    expect((await signIn<{ id: string }>(seed, { fetch: server.fetch, storage })).id).toBe(first.user.id);
-    expect(storedSeed({ storage })).toBe(seed);
+describe("moving between devices", () => {
+  test("the 24 words or the raw key sign in on another device, whatever the algorithm", async () => {
+    const s = site();
+    const a = browser(s);
+    for (const algorithm of ["ml-dsa-65", "ed25519"] as const) {
+      const made = await ensureAccount<{ id: string }>({ ...a.client, algorithm });
+      const key = await exportKey(a.client);
+      const words = (await seedToWords(key)).join(" ");
+      expect((await signIn<{ id: string }>(words, browser(s).client)).id).toBe(made.user!.id);
+      expect((await signIn<{ id: string }>(key, browser(s).client)).id).toBe(made.user!.id);
+      await signOut(a.client);
+    }
   });
 
-  test("signing in with an unknown key fails and stores nothing", async () => {
-    const server = testServer();
-    const { generateSeed } = await import("../src/index.js");
-    const err = (await signIn(generateSeed(), { fetch: server.fetch, storage }).catch((e) => e)) as { status: number };
+  test("an unknown key is refused and nothing is stored", async () => {
+    const b = browser();
+    const err = (await signIn(generateSeed(), b.client).catch((e) => e)) as KeyauthHttpError;
     expect(err.status).toBe(404);
-    expect(storedSeed({ storage })).toBeNull();
+    expect(await b.seeds.read()).toBeNull();
   });
 
-  test("ed25519 accounts work end to end when the app asks for them", async () => {
-    const server = testServer();
-    const res = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage, algorithm: "ed25519" });
-    const { publicKey } = await seedToKeys(storedSeed({ storage })!, "ed25519");
-    expect(publicKey.startsWith("ed25519:")).toBe(true);
-    expect(res.created).toBe(true);
+  test("signing out ends the session and forgets the key", async () => {
+    const b = browser();
+    await ensureAccount(b.client);
+    await signOut(b.client);
+    expect(await b.seeds.read()).toBeNull();
+    expect(await idOf(b)).toBeUndefined();
   });
 });
 
-describe("hardening", () => {
-  test("two calls at once (two tabs, a double-run effect) make one account, not two", async () => {
-    const server = testServer();
-    const [a, b] = await Promise.all([ensureAccount<{ id: string }>({ fetch: server.fetch, storage }), ensureAccount<{ id: string }>({ fetch: server.fetch, storage })]);
-    expect(server.accounts.size).toBe(1);
-    expect(a.user.id).toBe(b.user.id);
+describe("key rotation", () => {
+  test("the account keeps its id on a new key; the old key is dead on every device", async () => {
+    const s = site();
+    const a = browser(s);
+    const { user } = await ensureAccount<{ id: string }>(a.client);
+    const oldKey = await exportKey(a.client);
+    const other = browser(s);
+    await signIn(oldKey, other.client);
+
+    expect((await rotateKey<{ id: string }>(a.client)).id).toBe(user!.id);
+    const newKey = await exportKey(a.client);
+    expect(newKey).not.toBe(oldKey);
+    expect(await idOf(a)).toBe(user!.id);
+
+    // The other device's session ended and its key is refused, not re-registered.
+    const err = (await ensureAccount(other.client).catch((e) => e)) as KeyauthHttpError;
+    expect([err.status, err.message]).toEqual([410, "key-replaced"]);
+    expect(s.store.size().accounts).toBe(1);
   });
 
-  test("storage that can't be written stops before any account is made", async () => {
-    const server = testServer();
-    const broken = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); }, removeItem: () => {} } as unknown as Storage;
-    await expect(ensureAccount({ fetch: server.fetch, storage: broken })).rejects.toThrow();
-    expect(server.accounts.size).toBe(0);
+  test("an ed25519 account moves onto ml-dsa-65", async () => {
+    const b = browser();
+    await ensureAccount({ ...b.client, algorithm: "ed25519" });
+    await rotateKey(b.client);
+    const rec = await b.seeds.read();
+    expect(rec?.kind === "seed" && rec.algorithm).toBe("ml-dsa-65");
   });
 
-  test("an empty stored value counts as no key", async () => {
-    const server = testServer();
-    storage.setItem("keyauth.seed", "");
-    expect((await ensureAccount({ fetch: server.fetch, storage })).created).toBe(true);
+  test("a rotation whose answer was lost is settled on the next visit", async () => {
+    const s = site();
+    const b = browser(s);
+    const { user } = await ensureAccount<{ id: string }>(b.client);
+    const lossy = { ...b.client, fetch: (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const res = await b.fetch(i, init);
+      if (String(i).endsWith("/rotate")) throw new TypeError("network"); // the server did it; the reply is lost
+      return res;
+    }) as typeof fetch };
+    await expect(rotateKey(lossy)).rejects.toThrow("network");
+    const pending = await b.seeds.read();
+    expect(pending?.kind === "seed" && pending.next).toBeTruthy();
+
+    const later = { ...browser(s).client, store: b.seeds }; // new page, no session
+    expect(await ensureAccount(later)).toEqual({ state: "signed-in", user: user! });
+    const settled = await b.seeds.read();
+    expect(settled?.kind === "seed" && !settled.next && settled.seed).toBe(pending!.kind === "seed" ? pending!.next!.seed : "");
   });
 
-  test("the account's algorithm is remembered, so a later default doesn't fork a second account", async () => {
-    const server = testServer();
-    const first = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage, algorithm: "ed25519" });
-    const again = await ensureAccount<{ id: string }>({ fetch: server.fetch, storage });
-    expect(again).toEqual({ created: false, user: first.user });
-    expect(server.accounts.size).toBe(1);
+  test("a refused rotation leaves the old key in place", async () => {
+    const b = browser();
+    await ensureAccount(b.client);
+    const before = await exportKey(b.client);
+    const refusing = { ...b.client, fetch: (async (i: RequestInfo | URL, init?: RequestInit) =>
+      String(i).endsWith("/rotate") ? Response.json({ error: "rate-limited" }, { status: 429 }) : b.fetch(i, init)) as typeof fetch };
+    await expect(rotateKey(refusing)).rejects.toThrow("rate-limited");
+    expect(await b.seeds.read()).toEqual({ kind: "seed", seed: before, algorithm: "ml-dsa-65" });
   });
 
-  test("storageKey keeps the key under the app's own name", async () => {
-    const server = testServer();
-    await ensureAccount({ fetch: server.fetch, storage, storageKey: "myapp.seed" });
-    expect(storage.getItem("myapp.seed")).not.toBeNull();
-    expect(storedSeed({ storage, storageKey: "myapp.seed" })).toBe(storage.getItem("myapp.seed"));
+  test("the stored key is the account's key", async () => {
+    const b = browser();
+    await ensureAccount(b.client);
+    const { publicKey } = await seedToKeys(await exportKey(b.client));
+    const acc = await b.auth.account(new Request("http://site.test/", { headers: { cookie: b.cookie() } }));
+    expect(acc?.accountId).toBe(await accountId(publicKey));
+  });
+});
+
+describe("locked keys", () => {
+  test("a passkey-locked key is never opened on page load: the state is locked", async () => {
+    const b = browser();
+    await b.seeds.write({ kind: "locked", algorithm: "ml-dsa-65", credentialId: "Y3JlZA", iv: "aXY", ciphertext: "Y3Q" });
+    expect(await ensureAccount(b.client)).toEqual({ state: "locked", user: null });
   });
 });
