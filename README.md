@@ -100,6 +100,8 @@ One seed derives an independent key per algorithm. An untagged public key is rea
 - A shared rate limiter for apps that run several processes.
 - `useAccount()` for React, and ready-made pieces for showing and checking the 24 words.
 - WebCrypto's own ML-DSA once browsers and runtimes ship it, replacing the JavaScript implementation.
+- One key across sites, held by a browser extension or a remote signer, as an opt-in mode the user
+  chooses. Signatures will be bound to the real origin, so one site can't reuse another's.
 
 ## For coding agents
 
