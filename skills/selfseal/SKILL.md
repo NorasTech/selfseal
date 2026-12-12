@@ -78,7 +78,7 @@ Offer a backup soon after `created`: `exportKey()` gives the 24 words to show on
 `lockWithPasskey()` seals the key behind a passkey. Without a backup, a cleared browser loses the
 account; there is no reset by email.
 
-Other client calls: `signIn(keyOrWords)` on a new device, `signOut()`, `rotateKey()`,
+Other client calls: `signIn(keyOrWords)` on a new device, `signOut()`, `signOutEverywhere()`, `rotateKey()`,
 `unlock()`, `restoreWithPasskey()`. All take `{ app, basePath, algorithm, store, fetch }`.
 
 ## 4. Before shipping: check these
@@ -107,6 +107,7 @@ store.
 ## Don't
 
 - Don't add an email or password field "as a fallback"; recovery is the 24 words or the passkey.
+- Don't build a "your devices" list from sessions: every device holds the same key and signs back in. Offer `signOutEverywhere()` for stolen cookies and the passkey lock for lost devices.
 - Don't send the seed, the words or `exportKey()` output to your server or analytics.
 - Don't key your data on `accountId` or the public key.
 - Don't change `app` after launch: existing signatures and sessions stop matching.

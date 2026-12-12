@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ensureAccount, exportKey, hasAccount, SelfsealHttpError, rotateKey, signIn, signOut, type SeedStore } from "../src/client.js";
+import { ensureAccount, exportKey, hasAccount, SelfsealHttpError, rotateKey, signIn, signOut, signOutEverywhere, type SeedStore } from "../src/client.js";
 import { accountId, generateSeed, seedToKeys } from "../src/index.js";
 import { seedToWords } from "../src/recovery-phrase.js";
 import { browser, site } from "./helpers.js";
@@ -88,6 +88,18 @@ describe("moving between devices", () => {
     const err = (await signIn(generateSeed(), b.client).catch((e) => e)) as SelfsealHttpError;
     expect(err.status).toBe(404);
     expect(await b.seeds.read()).toBeNull();
+  });
+
+  test("signing out everywhere ends other devices' sessions but keeps the key here", async () => {
+    const s = site();
+    const a = browser(s), b = browser(s);
+    const made = await ensureAccount<{ id: string }>(a.client);
+    await signIn(await exportKey(a.client), b.client);
+    await signOutEverywhere(a.client);
+    expect([await idOf(a), await idOf(b)]).toEqual([undefined, undefined]);
+    expect(await a.seeds.read()).not.toBeNull();
+    // The key is still here, so this device can come straight back.
+    expect((await ensureAccount<{ id: string }>(a.client)).user!.id).toBe(made.user!.id);
   });
 
   test("signing out ends the session and forgets the key", async () => {

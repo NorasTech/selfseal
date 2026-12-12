@@ -32,7 +32,15 @@ session can't move the account to its own key. The swap is one transaction: the 
 every session and vault is deleted, and the account id stays.
 
 Rotation helps when a leak is suspected. Whoever holds the key can rotate first, so it does not help
-after a thief has used it.
+after a thief has used it. For a device that may be lost, the passkey lock is the defence that holds:
+an unlocked key on a lost device is the account.
+
+## Sessions are not devices
+
+Every device of an account holds the same key. `signOutEverywhere()` ends every session, which helps
+with a stolen cookie or a shared computer where the key was never kept or is passkey-locked. A device
+that still holds an unlocked key signs straight back in on its next visit, so ending its session does
+not remove it. Don't present a session list as "your devices".
 
 ## Checklist
 

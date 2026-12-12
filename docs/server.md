@@ -5,8 +5,8 @@
 
 ## Routes
 
-All `POST {basePath}/…`: `challenge`, `session`, `register`, `login`, `rotate`, `logout`, `vault`,
-`vault/open`. Anything else gets 404; other methods get 405.
+All `POST {basePath}/…`: `challenge`, `session`, `register`, `login`, `rotate`, `logout`, `logout-all`,
+`vault`, `vault/open`. Anything else gets 404; other methods get 405.
 
 ## Options
 
@@ -80,6 +80,7 @@ Importing the module that opens the database runs at build time too: `next build
 
 `createSelfseal` takes any object with the store methods (`ChallengeStore`, `SessionStore`,
 `AccountStore`, `VaultStore`). `memoryStore()` from `selfseal/server` is for tests.
+`SessionStore.deleteSessions(userId)` deletes every session of an account (`logout-all`).
 
 Three operations must be atomic:
 
@@ -89,5 +90,5 @@ Three operations must be atomic:
   transaction. It refuses a target key that is taken or retired.
 
 `src/sqlite.ts` is the reference. The underlying functions (`createChallenge`, `proveKey`,
-`proveRotation`, `createSession`, `sessionUser`, `endSession`, `putVault`) are exported from
+`proveRotation`, `createSession`, `sessionUser`, `endSession`, `endAllSessions`, `putVault`) are exported from
 `selfseal/server` for frameworks that don't speak `Request`/`Response`.

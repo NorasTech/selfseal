@@ -193,6 +193,15 @@ export async function signOut(o: ClientOptions = {}): Promise<void> {
   await storeOf(o).clear();
 }
 
+/**
+ * Ends every session of this account, on every device, and keeps the key here (call ensureAccount
+ * to come back). It helps with a stolen cookie or a shared computer; a device that still holds the
+ * key signs straight back in, so for a lost device use a passkey lock, or rotateKey.
+ */
+export async function signOutEverywhere(o: ClientOptions = {}): Promise<void> {
+  await post(o, "logout-all");
+}
+
 async function heldKey(record: SeedRecord | null, o: ClientOptions): Promise<Held> {
   if (!record) throw new SelfsealError("no-key");
   if (record.kind === "seed") return { seed: record.seed, algorithm: record.algorithm };

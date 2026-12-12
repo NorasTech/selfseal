@@ -31,6 +31,7 @@ challenge; while the session lasts, nothing is signed at all.
 | `hasAccount()` | Whether this browser holds a key. |
 | `signIn(keyOrWords)` | Sign in on another device with the key or its 24 words. |
 | `signOut()` | End the session and forget the key here. |
+| `signOutEverywhere()` | End every session of the account; keep the key here. |
 | `exportKey()` | The key, to show as 24 words. |
 | `rotateKey()` | Move the account to a new key. |
 | `lockWithPasskey()` | Keep only a passkey-sealed copy. |
@@ -72,7 +73,8 @@ Options, proxies and writing your own store: [docs/server.md](docs/server.md).
 ## Keeping the key
 
 The key lives encrypted in IndexedDB. `lockWithPasskey()` seals it behind a passkey, `rotateKey()`
-moves the account to a new key, and `/recovery-phrase` turns it into 24 words. What each protects
+moves the account to a new key, and `/recovery-phrase` turns it into 24 words. Every device holds the
+same key, so ending a session doesn't remove a device; the passkey lock is what protects a lost one. What each protects
 against, and what it doesn't: [docs/security.md](docs/security.md).
 
 ## Algorithms

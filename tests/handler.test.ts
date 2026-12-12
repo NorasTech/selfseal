@@ -3,7 +3,7 @@ import { ensureAccount, exportKey, signIn, signOut } from "../src/client.js";
 import { createSelfseal, memoryLimiter } from "../src/handler.js";
 import { accountId, authMessage, generateSeed, rotateMessage, seedToKeys, signMessage } from "../src/index.js";
 import { memoryStore } from "../src/server.js";
-import { browser, kauth, ORIGIN, post } from "./helpers.js";
+import { browser, kauth, ORIGIN, post, site } from "./helpers.js";
 
 async function proofBody(auth: ReturnType<typeof createSelfseal>, extra: Record<string, unknown> = {}) {
   const seed = generateSeed();
@@ -264,6 +264,43 @@ describe("sessions", () => {
     expect(cleared.some((c) => c.startsWith("selfseal=;"))).toBe(true);
     expect(cleared.some((c) => c.startsWith("__Host-selfseal=;"))).toBe(true);
     expect(await auth.account(new Request(`${ORIGIN}/`, { headers: { cookie } }))).toBeNull();
+  });
+});
+
+describe("signing out everywhere", () => {
+  test("logout-all ends every session of the account, clears this cookie, and leaves other accounts alone", async () => {
+    const s = site();
+    const a = browser(s), b = browser(s), other = browser(s);
+    await ensureAccount(a.client);
+    await signIn(await exportKey(a.client), b.client);
+    await ensureAccount(other.client);
+    const res = await a.fetch("/api/auth/logout-all", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    expect(res.status).toBe(200);
+    expect(res.headers.getSetCookie().some((c) => /Max-Age=0/.test(c))).toBe(true);
+    expect([await a.me(), await b.me()]).toEqual([null, null]);
+    expect(await other.me()).not.toBeNull();
+  });
+
+  test("logout-all needs a session (401) and, with a cookie, this app's own pages (403)", async () => {
+    const s = site();
+    expect((await s.auth.handle(post("logout-all", {}))).status).toBe(401);
+    const b = browser(s);
+    await ensureAccount(b.client);
+    const cross = await s.auth.handle(post("logout-all", {}, { cookie: b.cookie(), origin: "https://evil.test", "sec-fetch-site": "cross-site" }));
+    expect(cross.status).toBe(403);
+    expect(await b.me()).not.toBeNull();
+  });
+
+  test("a bearer token can end every session too, and sets no cookie", async () => {
+    const auth = kauth({ rateLimit: false });
+    const ext = { origin: "chrome-extension://abc", "sec-fetch-site": "cross-site" };
+    const { token } = await (await auth.handle(post("register", await proofBody(auth, { session: "token" }), ext))).json();
+    const bearer = new Request(`${ORIGIN}/`, { headers: { authorization: `Bearer ${token}` } });
+    expect(await auth.account(bearer, { allowBearer: true })).not.toBeNull();
+    expect((await auth.handle(post("logout-all", { session: "token" }, { ...ext, authorization: "Bearer nope" }))).status).toBe(401);
+    const out = await auth.handle(post("logout-all", { session: "token" }, { ...ext, authorization: `Bearer ${token}` }));
+    expect([out.status, out.headers.get("set-cookie")]).toEqual([200, null]);
+    expect(await auth.account(bearer, { allowBearer: true })).toBeNull();
   });
 });
 

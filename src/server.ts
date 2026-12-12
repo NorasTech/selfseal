@@ -20,6 +20,8 @@ export interface SessionStore<U extends UserId = UserId> {
   /** The user of an unexpired session (expiresAt > now), or null. */
   findSession(tokenHash: string, now: number): Promise<U | null>;
   deleteSession(tokenHash: string): Promise<void>;
+  /** Delete every session of `userId` (sign out everywhere). */
+  deleteSessions(userId: U): Promise<void>;
 }
 
 export type VaultBlob = { credentialId: string; iv: string; ciphertext: string };
@@ -119,6 +121,14 @@ export async function endSession(store: SessionStore, token: string): Promise<vo
   await store.deleteSession(await sha256(token));
 }
 
+/**
+ * Ends every session of an account. Sessions are not devices: a device that still holds the key
+ * signs straight back in. For a lost or leaked key use rotateKey, or lock the key with a passkey.
+ */
+export async function endAllSessions<U extends UserId>(store: SessionStore<U>, userId: U): Promise<void> {
+  await store.deleteSessions(userId);
+}
+
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const LIMITS = { credentialId: 1024, iv: 32, ciphertext: 512 } as const;
 
@@ -193,6 +203,9 @@ export function memoryStore<U extends UserId = UserId>() {
     },
     async deleteSession(tokenHash: string) {
       sessions.delete(tokenHash);
+    },
+    async deleteSessions(userId: U) {
+      for (const [h, s] of sessions) if (s.userId === userId) sessions.delete(h);
     },
     async vaultOwner(credentialId: string) {
       return vaults.get(credentialId)?.userId ?? null;

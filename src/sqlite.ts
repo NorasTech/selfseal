@@ -78,6 +78,9 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "selfseal_" }: { pref
     async deleteSession(tokenHash) {
       s.deleteSession.run(tokenHash);
     },
+    async deleteSessions(accountId) {
+      s.endSessions.run(accountId);
+    },
     async createAccount(a) {
       return !!(s.createAccount.get(a.id, a.accountId, a.publicKey, a.createdAt) as Row);
     },

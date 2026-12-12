@@ -40,6 +40,10 @@ first if that one matters.
 
 `signOut()` ends the session and forgets the key in this browser.
 
+`signOutEverywhere()` ends every session of the account, on every device, and keeps the key here
+(`ensureAccount()` brings this device back). A device that still holds the key signs back in too, so
+it is for stolen cookies and shared computers, not lost devices: see [security.md](security.md).
+
 ## Backups
 
 `exportKey()` returns the key. `selfseal/recovery-phrase` turns it into words and back:

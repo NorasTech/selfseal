@@ -8,6 +8,7 @@ import {
   proveRotation,
   putVault,
   createSession,
+  endAllSessions,
   endSession,
   proveKey,
   sessionUser,
@@ -131,7 +132,7 @@ const clearCookies = (r: Request): [string, string][] => [
 ];
 const bearerOf = (r: Request) => /^Bearer\s+(\S+)$/.exec(r.headers.get("authorization") ?? "")?.[1] ?? null;
 
-const ROUTES = new Set(["challenge", "session", "register", "login", "rotate", "logout", "vault", "vault/open"]);
+const ROUTES = new Set(["challenge", "session", "register", "login", "rotate", "logout", "logout-all", "vault", "vault/open"]);
 
 export function createSelfseal(o: SelfsealOptions) {
   const basePath = (o.basePath ?? "/api/auth").replace(/\/$/, "");
@@ -225,6 +226,12 @@ export function createSelfseal(o: SelfsealOptions) {
       case "logout": {
         const token = tokenMode ? bearerOf(request) : readCookie(request);
         if (token) await endSession(o.store, token);
+        return json({ ok: true }, 200, tokenMode ? {} : clearCookies(request));
+      }
+      case "logout-all": {
+        const account = await sessionAccount(request, tokenMode);
+        if (!account) return fail("no-session", 401);
+        await endAllSessions(o.store, account.id);
         return json({ ok: true }, 200, tokenMode ? {} : clearCookies(request));
       }
       case "session": {

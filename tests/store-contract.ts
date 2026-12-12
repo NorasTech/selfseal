@@ -31,6 +31,15 @@ export function storeContract(name: string, make: () => Store) {
     expect(await s.findSession("h1", 0)).toBeNull();
   });
 
+  test(`${name}: deleteSessions ends every session of one account and no other`, async () => {
+    const s = make();
+    await s.saveSession("a1", "id1", 9000, 1000);
+    await s.saveSession("a2", "id1", 9000, 1000);
+    await s.saveSession("b1", "id2", 9000, 1000);
+    await s.deleteSessions("id1");
+    expect([await s.findSession("a1", 1000), await s.findSession("a2", 1000), await s.findSession("b1", 1000)]).toEqual([null, null, "id2"]);
+  });
+
   test(`${name}: an account id can be created once; lookups by account id and by id`, async () => {
     const s = make();
     expect(await s.createAccount(account(1))).toBe(true);
