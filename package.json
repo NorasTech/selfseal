@@ -6,8 +6,7 @@
   "license": "MIT",
   "author": "Kerem Noras",
   "files": [
-    "dist",
-    "docs"
+    "dist"
   ],
   "sideEffects": false,
   "exports": {

@@ -35,8 +35,7 @@ challenge; while the session lasts, nothing is signed at all.
 | `unlock()` | Open a locked key with its passkey. |
 | `restoreWithPasskey()` | Get the account back on a new device. |
 
-Every function takes `{ app, basePath = "/api/auth", algorithm, store, fetch }`. More in
-[docs/client.md](docs/client.md).
+Every function takes `{ app, basePath = "/api/auth", algorithm, store, fetch }`.
 
 ## Server
 
@@ -64,15 +63,12 @@ Bun.serve({ fetch: (req, server) => auth.handle(req, server) });
 const account = await auth.account(request);
 ```
 
-Same-origin only, JSON only, `HttpOnly` `__Host-` cookie and rate limits are on by default.
-Rate limits need the client's address: behind a proxy, `trustProxy` names the header it sets.
-More in [docs/server.md](docs/server.md).
+Same-origin only, JSON only, an `HttpOnly` `__Host-` cookie and rate limits are on by default.
 
 ## Keeping the key
 
 The key lives encrypted in IndexedDB. `lockWithPasskey()` seals it behind a passkey, `rotateKey()`
-moves the account to a new key, and `/recovery-phrase` turns it into 24 words. What each protects
-against, and what it doesn't, is in [docs/security.md](docs/security.md).
+moves the account to a new key, and `/recovery-phrase` turns it into 24 words.
 
 ## Algorithms
 
@@ -82,6 +78,23 @@ against, and what it doesn't, is in [docs/security.md](docs/security.md).
 | `ed25519` | 32 B | 64 B |
 
 One seed derives an independent key per algorithm. An untagged public key is read as ed25519.
+
+## Before you ship
+
+- Rate limits need the client's address. Behind a proxy, `trustProxy` names the header it sets;
+  Next.js alone does not overwrite `x-forwarded-for`, so without a proxy it can be forged. Behind
+  Cloudflare use `cf-connecting-ip`.
+- An unlocked key is readable by any script in the page. Keep a strict CSP and offer
+  `lockWithPasskey()`; encryption in IndexedDB does not stop a script running in your origin.
+- Writing your own store: taking a challenge, creating an account and rotating a key must each be
+  atomic. `src/sqlite.ts` is the reference.
+
+## Roadmap
+
+- A Postgres store alongside SQLite.
+- A shared rate limiter for apps that run several processes.
+- `useAccount()` for React, and ready-made pieces for showing and checking the 24 words.
+- WebCrypto's own ML-DSA once browsers and runtimes ship it, replacing the JavaScript implementation.
 
 ## Notes
 
