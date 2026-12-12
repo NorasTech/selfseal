@@ -4,10 +4,14 @@ Accounts that exist the moment someone lands on your site. No sign-up form, no e
 a key generated in the browser **is** the account. Post-quantum (ML-DSA-65, FIPS 204) by default.
 
 ```ts
-// app.tsx: on page load
-import { ensureAccount } from "@norastech/keyauth/client";
+import { ensureAccount, storedSeed } from "@norastech/keyauth/client";
 
-const { created, user } = await ensureAccount({ app: "myapp" }); // first visit: account created; later: signed in
+// One click: the visitor browses without an account until they ask for one
+if (storedSeed()) await ensureAccount({ app: "myapp" }); // on page load: returning visitors sign in
+button.onclick = () => ensureAccount({ app: "myapp" });   // "Create account": one click, no form
+
+// Or on arrival: every visitor has an account from the first page load
+await ensureAccount({ app: "myapp" });
 ```
 
 That is the whole sign-up. The key stays in this browser; the server only ever sees its public half
@@ -23,41 +27,40 @@ The same seed signs in on any device. Move it as 24 words (BIP39), or back it up
 
 ## Server
 
-Four routes. Storage is yours: three small async interfaces (`ChallengeStore`, `SessionStore`,
-`VaultStore`); `memoryStore()` covers tests and local development.
+One handler for all four routes, one SQLite file for storage:
 
 ```ts
-import { createChallenge, createSession, endSession, memoryStore, proveKey } from "@norastech/keyauth/server";
+// app/api/auth/[action]/route.ts (Next.js); Bun.serve, Hono and workers take the same handler
+import { Database } from "bun:sqlite"; // or: import { DatabaseSync } from "node:sqlite"
+import { createKeyauth } from "@norastech/keyauth/handler";
+import { sqliteStore } from "@norastech/keyauth/sqlite";
 
-const store = memoryStore(); // production: implement the interfaces over your database
-const app = "myapp"; // same value on the client: signatures can't be replayed across apps
+export const auth = createKeyauth({ store: sqliteStore(new Database("app.db")), app: "myapp" });
+export const POST = auth.handle;
 
-// POST /api/auth/challenge
-return Response.json({ nonce: await createChallenge(store) });
-
-// POST /api/auth/register  (and /login: the same proof, then look the account up instead of creating it)
-const proof = await proveKey(store, await req.json(), { app });
-if (!proof.ok) return Response.json({ error: proof.reason }, { status: proof.reason === "bad-request" ? 400 : 401 });
-const user = await db.createUser({ accountId: proof.accountId, publicKey: proof.publicKey }); // login: 404 when not found
-const { token, expiresAt } = await createSession(store, user.id);
-// set `token` as an httpOnly cookie; read it back with sessionUser(store, token)
-
-// POST /api/auth/logout
-await endSession(store, token);
+// anywhere on the server
+const account = await auth.account(request); // { id, accountId, publicKey, createdAt } or null
 ```
 
-`/login` must answer **404** for an unknown key: `ensureAccount` then registers it again under the same key.
-Add your own bot check to `/register`; extra fields arrive via `ensureAccount({ register: { captcha } })`.
+`sqliteStore` creates its `keyauth_*` tables on first use. Your own tables reference `account.id`.
 
-### Tables (SQL)
+Defaults that are on without configuration:
 
-```sql
-CREATE TABLE challenges (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
-CREATE TABLE vaults (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL, created_at INTEGER NOT NULL);
-```
+- Same-origin only: a cross-site request (by `Sec-Fetch-Site` / `Origin`) gets 403, so no login CSRF. `allowedOrigins` admits your other origins.
+- JSON only (415 otherwise) and a 16 KB body cap (413).
+- Session cookie `__Host-keyauth` over HTTPS (also behind a proxy that sends `x-forwarded-proto`): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`. Plain `keyauth` on http for local development.
+- Signing in replaces the browser's previous session; signing out deletes it.
+- Rate limits per client address (`cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`): 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. They live in one process' memory: with several processes pass your own `rateLimit`, or `false` to turn them off.
 
-`takeChallenge` must delete and return in one step (`DELETE … RETURNING expires_at`), so a nonce is spent once.
+Options: `basePath`, `view(account)` (what the client gets as `user`), `onRegister` (refuse with a Response: a failed bot check), `sessionTtlMs`, `allowedOrigins`, `rateLimit`, `clientKey`.
+
+Clients without cookies (a browser extension, a native app) send `session: "token"` in the body and get `{ user, token }`; read it with `auth.account(request, { allowBearer: true })` only on routes where a bearer token should count.
+
+### Your own storage
+
+`createKeyauth` takes any object with the store methods (`ChallengeStore`, `SessionStore`, `AccountStore`; `VaultStore` for passkey backups). `memoryStore()` is for tests. Two rules matter: `takeChallenge` deletes and returns in one step (`DELETE … RETURNING`), and `createAccount` inserts only if the account id is new (`ON CONFLICT DO NOTHING`).
+
+The lower-level functions (`createChallenge`, `proveKey`, `createSession`, `sessionUser`, `endSession`, `putVault`) are exported from `@norastech/keyauth/server` for frameworks that don't speak `Request`/`Response`.
 
 ## Client
 
@@ -91,13 +94,9 @@ short stable id (SHA-256) to store and put in URLs. One seed derives an independ
 
 ## Security notes
 
-- Rate-limit `/challenge` and `/register` per IP: each call writes a row.
-- Accept `/login` and `/register` only as `application/json` from your own origin (check `Origin` or
-  `Sec-Fetch-Site`), or a cross-site form can sign a visitor into another account.
-- Session cookie: `HttpOnly`, `Secure`, `SameSite=Lax`.
+- The ready-made handler covers CSRF, content type, body size, cookie flags and rate limits (see Server). If you write your own routes, do the same.
 - The seed sits in `localStorage`, so an XSS bug can read it. Keep a strict CSP, and give users a backup (words or passkey).
-- `proveKey` returns the canonical key: store that, not the request's string. Key your users by your own
-  id and keep `accountId` as a unique column, so a key can be replaced later.
+- With your own routes: store the canonical key `proveKey` returns, not the request's string, and key users by your own id with `accountId` unique, as the handler does.
 
 Errors are `KeyauthError` with a stable `code` (and `detail`), so you can word them in your own language.
 

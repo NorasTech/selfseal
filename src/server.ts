@@ -30,6 +30,16 @@ export interface VaultStore<U extends UserId = UserId> {
   vault(credentialId: string): Promise<{ iv: string; ciphertext: string } | null>;
 }
 
+/** An account as the ready-made routes keep it. `id` is yours to reference; `accountId` names the key. */
+export type Account = { id: string; accountId: string; publicKey: string; createdAt: number };
+
+export interface AccountStore {
+  /** Insert unless the accountId exists; true when inserted. Must be atomic (UNIQUE + ON CONFLICT DO NOTHING). */
+  createAccount(account: Account): Promise<boolean>;
+  findAccount(accountId: string): Promise<Account | null>;
+  accountById(id: string): Promise<Account | null>;
+}
+
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const SESSION_TTL_MS = 365 * 24 * 3_600_000;
 
@@ -103,7 +113,21 @@ export function memoryStore<U extends UserId = UserId>() {
   const challenges = new Map<string, number>();
   const sessions = new Map<string, { userId: U; expiresAt: number }>();
   const vaults = new Map<string, { userId: U; iv: string; ciphertext: string }>();
+  const accounts = new Map<string, Account>();
   return {
+    async createAccount(a: Account) {
+      if (accounts.has(a.accountId)) return false;
+      accounts.set(a.accountId, { ...a });
+      return true;
+    },
+    async findAccount(accountId: string) {
+      const a = accounts.get(accountId);
+      return a ? { ...a } : null;
+    },
+    async accountById(id: string) {
+      for (const a of accounts.values()) if (a.id === id) return { ...a };
+      return null;
+    },
     async saveChallenge(nonce: string, expiresAt: number, now: number) {
       for (const [n, e] of challenges) if (e < now) challenges.delete(n);
       challenges.set(nonce, expiresAt);
@@ -133,7 +157,7 @@ export function memoryStore<U extends UserId = UserId>() {
       const v = vaults.get(credentialId);
       return v ? { iv: v.iv, ciphertext: v.ciphertext } : null;
     },
-    size: () => ({ challenges: challenges.size, sessions: sessions.size, vaults: vaults.size }),
+    size: () => ({ challenges: challenges.size, sessions: sessions.size, vaults: vaults.size, accounts: accounts.size }),
     dump: () => ({ sessions: [...sessions.keys()] }),
-  } satisfies ChallengeStore & SessionStore<U> & VaultStore<U> & Record<string, unknown>;
+  } satisfies ChallengeStore & SessionStore<U> & VaultStore<U> & AccountStore & Record<string, unknown>;
 }
