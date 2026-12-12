@@ -117,7 +117,8 @@ describe("strict encoding", () => {
   });
 
   test("a key in a second spelling is not accepted as a different string for the same key", async () => {
-    const { publicKey } = await seedToKeys(generateSeed(), "ed25519");
+    const { publicKey } = await seedToKeys(fixedSeed, "ed25519"); // contains "-", so the "+" spelling differs
     expect(() => parsePublicKey(publicKey.replace(/-/g, "+"))).toThrow();
+    expect(() => parsePublicKey(publicKey + "=")).toThrow();
   });
 });
