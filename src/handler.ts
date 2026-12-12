@@ -38,33 +38,64 @@ export type KeyauthOptions = {
   allowedOrigins?: string[];
   /** Default: per-address limits in this process' memory. Pass your own for several processes, or false. */
   rateLimit?: Limiter | false;
-  /** The client address for rate limits. Default: cf-connecting-ip, x-real-ip, then the first x-forwarded-for. */
+  /** The client address for rate limits. Default: cf-connecting-ip, x-real-ip, then the last x-forwarded-for (set by your proxy). */
   clientKey?: (request: Request) => string;
 };
 
 const MAX_BODY = 16 * 1024; // an ML-DSA-65 proof is ~7 KB
 const SESSION_TTL_MS = 365 * 24 * 3_600_000;
 
-/** Fixed windows per address, in this process. Defaults: 60 challenges/min, 10 registrations/10 min, 30 logins/min. */
-export function memoryLimiter(limits: Partial<Record<Bucket, [count: number, windowMs: number]>> = {}, now = Date.now): Limiter {
+/**
+ * Fixed windows per address, in this process. Defaults: 60 challenges/min, 10 registrations/10 min,
+ * 30 logins/min. At most `maxKeys` addresses are tracked; the oldest are dropped first.
+ */
+export function memoryLimiter(limits: Partial<Record<Bucket, [count: number, windowMs: number]>> = {}, now = Date.now, maxKeys = 50_000) {
   const rules: Record<Bucket, [number, number]> = { challenge: [60, 60_000], register: [10, 600_000], login: [30, 60_000], ...limits };
-  const hits = new Map<string, { n: number; reset: number }>();
-  return (bucket, key) => {
+  const hits = new Map<string, { n: number; reset: number }>(); // insertion order = age
+  const limiter = (bucket: Bucket, key: string) => {
     const [max, windowMs] = rules[bucket];
     const t = now();
     const id = `${bucket}:${key}`;
     let h = hits.get(id);
     if (!h || h.reset <= t) {
-      if (hits.size > 50_000) for (const [k, v] of hits) if (v.reset <= t) hits.delete(k);
+      hits.delete(id);
+      while (hits.size >= maxKeys) hits.delete(hits.keys().next().value!);
       h = { n: 0, reset: t + windowMs };
       hits.set(id, h);
     }
     return ++h.n > max ? Math.ceil((h.reset - t) / 1000) : 0;
   };
+  return Object.assign(limiter, { size: () => hits.size }) satisfies Limiter;
 }
 
+// A Request carries no socket address, so this reads what a proxy in front wrote. The last
+// x-forwarded-for entry is the one the nearest proxy appended; earlier ones are the client's own words.
+// With no proxy these headers are the client's to forge: pass clientKey from your runtime
+// (Bun: server.requestIP(req)?.address) or turn the limits off.
 const defaultClientKey = (r: Request) =>
-  r.headers.get("cf-connecting-ip") ?? r.headers.get("x-real-ip") ?? r.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+  r.headers.get("cf-connecting-ip") ?? r.headers.get("x-real-ip") ?? r.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ?? "unknown";
+
+/** The body as text, or null once it passes `max` bytes; stops reading there. */
+async function readCapped(r: Request, max: number): Promise<string | null> {
+  if (!r.body) return "";
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) (all.set(c, at), (at += c.byteLength));
+  return new TextDecoder().decode(all);
+}
 
 const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
@@ -130,10 +161,9 @@ export function createKeyauth(o: KeyauthOptions) {
     if (request.method !== "POST") return fail("method-not-allowed", 405, { allow: "POST" });
     if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return fail("json-only", 415);
 
-    const declared = Number(request.headers.get("content-length") ?? 0);
-    if (declared > MAX_BODY) return fail("too-large", 413);
-    const text = await request.text();
-    if (text.length > MAX_BODY) return fail("too-large", 413);
+    if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return fail("too-large", 413);
+    const text = await readCapped(request, MAX_BODY);
+    if (text === null) return fail("too-large", 413);
     let body: Record<string, unknown>;
     try {
       body = text ? JSON.parse(text) : {};

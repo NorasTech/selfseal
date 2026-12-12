@@ -50,7 +50,7 @@ Defaults that are on without configuration:
 - JSON only (415 otherwise) and a 16 KB body cap (413).
 - Session cookie `__Host-keyauth` over HTTPS (also behind a proxy that sends `x-forwarded-proto`): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`. Plain `keyauth` on http for local development.
 - Signing in replaces the browser's previous session; signing out deletes it.
-- Rate limits per client address (`cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`): 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. They live in one process' memory: with several processes pass your own `rateLimit`, or `false` to turn them off.
+- Rate limits per client address: 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. The address comes from your proxy's headers (`cf-connecting-ip`, `x-real-ip`, the last `x-forwarded-for` entry). With no proxy in front those headers are the client's to forge: pass `clientKey` from your runtime (Bun: `(req) => server.requestIP(req)?.address`). The counts live in one process' memory: with several processes pass your own `rateLimit`, or `false`.
 
 Options: `basePath`, `view(account)` (what the client gets as `user`), `onRegister` (refuse with a Response: a failed bot check), `sessionTtlMs`, `allowedOrigins`, `rateLimit`, `clientKey`.
 

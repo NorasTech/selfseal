@@ -140,6 +140,20 @@ describe("request checks", () => {
     expect((await auth.handle(post("challenge", {}, { origin: "https://app.site.test", "sec-fetch-site": "same-site" }))).status).toBe(200);
   });
 
+  test("a streamed body with no length is cut off at the cap", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    let pulled = 0;
+    const stream = new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(8192)); } });
+    const req = new Request(`${ORIGIN}/api/auth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: stream, duplex: "half" } as RequestInit);
+    expect((await auth.handle(req)).status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  test("the cap counts bytes, not characters", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    expect((await auth.handle(post("register", { pad: "ş".repeat(9000) }))).status).toBe(413);
+  });
+
   test("an oversized body is refused before parsing", async () => {
     const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
     expect((await auth.handle(post("register", { pad: "x".repeat(40_000) }))).status).toBe(413);
@@ -180,6 +194,19 @@ describe("request checks", () => {
 });
 
 describe("rate limits", () => {
+  test("the client key is the address the nearest proxy saw, not one the client wrote first", async () => {
+    const seen: string[] = [];
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t", rateLimit: (_b, key) => (seen.push(key), 0) });
+    await auth.handle(post("challenge", {}, { "x-forwarded-for": "6.6.6.6, 10.0.0.7" }));
+    expect(seen).toEqual(["10.0.0.7"]);
+  });
+
+  test("the limiter's memory stays bounded under many addresses", () => {
+    const limit = memoryLimiter({}, () => 0, 1000);
+    for (let i = 0; i < 5000; i++) limit("challenge", `ip${i}`);
+    expect(limit.size()).toBeLessThanOrEqual(1000);
+  });
+
   test("challenges are limited per client address, and the limit is per address", async () => {
     const auth = createKeyauth({ store: memoryStore<string>(), app: "t", rateLimit: memoryLimiter({ challenge: [2, 60_000] }) });
     const from = (ip: string) => auth.handle(post("challenge", {}, { "x-real-ip": ip }));
