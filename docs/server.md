@@ -15,7 +15,7 @@ All `POST {basePath}/…`: `challenge`, `session`, `register`, `login`, `rotate`
 | `store` | Challenge, session, account and vault storage. `sqliteStore(db)` or your own. |
 | `app` | Separates signatures between apps. Must match the client's `app`. |
 | `basePath` | Where the routes live. Default `/api/auth`. |
-| `view(account)` | What the client receives as `user`. Default: the account. |
+| `view(account)` | What the client receives as `user`. Default: `{ id }` only; add fields here deliberately. |
 | `onRegister(ctx)` | Runs before an account is created; return a `Response` to refuse (a failed bot check). Two racing sign-ups of one key both run it. |
 | `sessionTtlMs` | Session lifetime. Default 365 days. |
 | `trustProxy` | `"x-forwarded-for"`, `"x-real-ip"` or `"cf-connecting-ip"`: the header your proxy sets. |
