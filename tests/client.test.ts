@@ -166,6 +166,24 @@ describe("key rotation", () => {
 });
 
 describe("locked keys", () => {
+  test("a pending rotation beside a locked key: a lost reply settles to the new key, a refused one keeps the lock", async () => {
+    const locked = { kind: "locked" as const, algorithm: "ml-dsa-65" as const, credentialId: "Y3JlZA", iv: "aXY", ciphertext: "Y3Q" };
+    const s = site();
+    // The server took the new key (it has an account): settles to it.
+    const won = browser(s);
+    await ensureAccount(won.client);
+    const newKey = await exportKey(won.client);
+    const later = browser(s);
+    await later.seeds.write({ ...locked, next: { seed: newKey, algorithm: "ml-dsa-65" } });
+    expect((await ensureAccount(later.client)).state).toBe("signed-in");
+    expect(await later.seeds.read()).toEqual({ kind: "seed", seed: newKey, algorithm: "ml-dsa-65" });
+    // The server never took it (404): the locked record comes back exactly, still locked.
+    const lost = browser(s);
+    await lost.seeds.write({ ...locked, next: { seed: generateSeed(), algorithm: "ml-dsa-65" } });
+    expect(await ensureAccount(lost.client)).toEqual({ state: "locked", user: null });
+    expect(await lost.seeds.read()).toEqual(locked);
+  });
+
   test("a passkey-locked key is never opened on page load: the state is locked", async () => {
     const b = browser();
     await b.seeds.write({ kind: "locked", algorithm: "ml-dsa-65", credentialId: "Y3JlZA", iv: "aXY", ciphertext: "Y3Q" });

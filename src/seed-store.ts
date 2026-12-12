@@ -9,11 +9,14 @@ import { ALGORITHMS, type Algorithm } from "./keys.js";
 
 export type Held = { seed: string; algorithm: Algorithm };
 
-export type SeedRecord =
-  /** `next`: a key change sent to the server but not yet confirmed; settled on the next sign-in. */
-  | ({ kind: "seed"; next?: Held } & Held)
+export type SeedRecord = (
+  | ({ kind: "seed" } & Held)
   /** Only a passkey can open it: the PRF-sealed seed, as the server's vault holds it. */
-  | { kind: "locked"; algorithm: Algorithm; credentialId: string; iv: string; ciphertext: string };
+  | { kind: "locked"; algorithm: Algorithm; credentialId: string; iv: string; ciphertext: string }
+) & {
+  /** A new key sent to the server (rotateKey) but not yet confirmed; settled on the next sign-in. */
+  next?: Held;
+};
 
 export interface SeedStore {
   /** Names the record; also the Web Locks name that keeps two tabs from signing up at once. */

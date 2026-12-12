@@ -4,10 +4,10 @@ Accounts that exist the moment someone lands on your site. No sign-up form, no e
 a key generated in the browser **is** the account. Post-quantum (ML-DSA-65, FIPS 204) by default.
 
 ```ts
-import { ensureAccount, storedSeed } from "@norastech/keyauth/client";
+import { ensureAccount, hasAccount } from "@norastech/keyauth/client";
 
 // One click: the visitor browses without an account until they ask for one
-if (storedSeed()) await ensureAccount({ app: "myapp" }); // on page load: returning visitors sign in
+if (await hasAccount()) await ensureAccount({ app: "myapp" }); // on page load: returning visitors sign in
 button.onclick = () => ensureAccount({ app: "myapp" });   // "Create account": one click, no form
 
 // Or on arrival: every visitor has an account from the first page load
@@ -15,7 +15,7 @@ await ensureAccount({ app: "myapp" });
 ```
 
 That is the whole sign-up. The key stays in this browser; the server only ever sees its public half
-and a signature over a one-time challenge.
+and a signature over a one-time challenge. While the session cookie lives, a page load signs nothing.
 
 ## How it works
 
@@ -27,60 +27,96 @@ The same seed signs in on any device. Move it as 24 words (BIP39), or back it up
 
 ## Server
 
-One handler for all four routes, one SQLite file for storage:
+One handler for every route, one SQLite file for storage:
 
 ```ts
-// app/api/auth/[action]/route.ts (Next.js); Bun.serve, Hono and workers take the same handler
-import { Database } from "bun:sqlite"; // or: import { DatabaseSync } from "node:sqlite"
+// lib/auth.ts
+import { DatabaseSync } from "node:sqlite"; // Node 22.13+; on Bun: import { Database } from "bun:sqlite"
 import { createKeyauth } from "@norastech/keyauth/handler";
 import { sqliteStore } from "@norastech/keyauth/sqlite";
 
-export const auth = createKeyauth({ store: sqliteStore(new Database("app.db")), app: "myapp" });
-export const POST = auth.handle;
+export const auth = createKeyauth({
+  store: sqliteStore(new DatabaseSync("app.db")),
+  app: "myapp",
+  trustProxy: "x-forwarded-for", // the header your proxy (or `next dev`) sets to the client address
+});
+
+// app/api/auth/[...action]/route.ts (Next.js)
+export const POST = (req: Request) => auth.handle(req);
+
+// or Bun.serve, which knows the client address itself: no trustProxy needed
+Bun.serve({ fetch: (req, server) => auth.handle(req, server) });
 
 // anywhere on the server
 const account = await auth.account(request); // { id, accountId, publicKey, createdAt } or null
 ```
 
-`sqliteStore` creates its `keyauth_*` tables on first use. Your own tables reference `account.id`.
+Routes, all `POST {basePath}/…`: `challenge`, `register`, `login`, `session`, `rotate`, `logout`, `vault`, `vault/open`.
+
+`sqliteStore` creates its `keyauth_*` tables on first use and runs the file in WAL mode with a 5 s busy timeout, so two processes (a rolling deploy) can share it. Your own tables reference `account.id`; it stays the same when the account changes key.
 
 Defaults that are on without configuration:
 
-- Same-origin only: a cross-site request (by `Sec-Fetch-Site` / `Origin`) gets 403, so no login CSRF. `allowedOrigins` admits your other origins.
+- Same-origin only: a cookie request from another site (by `Sec-Fetch-Site` / `Origin`) gets 403, so no login CSRF. `Origin: null` is refused.
 - JSON only (415 otherwise) and a 16 KB body cap (413).
-- Session cookie `__Host-keyauth` over HTTPS (also behind a proxy that sends `x-forwarded-proto`): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`. Plain `keyauth` on http for local development.
+- Session cookie `__Host-keyauth` over HTTPS (also behind a proxy that sends `x-forwarded-proto`): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`. Over HTTPS only that name is read, so a sibling subdomain can't plant a session. Plain `keyauth` on http for local development.
 - Signing in replaces the browser's previous session; signing out deletes it.
-- Rate limits per client address: 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. The address comes from your proxy's headers (`cf-connecting-ip`, `x-real-ip`, the last `x-forwarded-for` entry). With no proxy in front those headers are the client's to forge: pass `clientKey` from your runtime (Bun: `(req) => server.requestIP(req)?.address`). The counts live in one process' memory: with several processes pass your own `rateLimit`, or `false`.
+- Rate limits per client address: 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. The address comes from the runtime (Bun.serve) or the one header `trustProxy` names (for `x-forwarded-for`, its last entry, the one your proxy appended). Headers no proxy overwrites are the client's to forge, so none is trusted by default, and with no address the handler throws rather than limit nobody or everybody. The counts live in one process' memory: with several processes pass your own `rateLimit`, or `false`.
+- Key rotation needs the current key's signature, not just a session (see Client).
 
-Options: `basePath`, `view(account)` (what the client gets as `user`), `onRegister` (refuse with a Response: a failed bot check), `sessionTtlMs`, `allowedOrigins`, `rateLimit`, `clientKey`.
+Options: `basePath`, `view(account)` (what the client gets as `user`), `onRegister` (refuse with a Response: a failed bot check; two racing sign-ups of one key both run it), `sessionTtlMs`, `trustProxy`, `rateLimit`.
 
-Clients without cookies (a browser extension, a native app) send `session: "token"` in the body and get `{ user, token }`; read it with `auth.account(request, { allowBearer: true })` only on routes where a bearer token should count.
+Clients without cookies (a browser extension, a native app) send `session: "token"` in the body and get `{ user, token }`, then `Authorization: Bearer <token>`. Token requests never read or set the cookie. Read them with `auth.account(request, { allowBearer: true })` only on routes where a bearer token should count.
 
 ### Your own storage
 
-`createKeyauth` takes any object with the store methods (`ChallengeStore`, `SessionStore`, `AccountStore`; `VaultStore` for passkey backups). `memoryStore()` is for tests. Two rules matter: `takeChallenge` deletes and returns in one step (`DELETE … RETURNING`), and `createAccount` inserts only if the account id is new (`ON CONFLICT DO NOTHING`).
+`createKeyauth` takes any object with the store methods (`ChallengeStore`, `SessionStore`, `AccountStore`, `VaultStore`). `memoryStore()` is for tests. Three rules matter: `takeChallenge` deletes and returns in one step (`DELETE … RETURNING`), `createAccount` inserts only if the account id is new (`ON CONFLICT DO NOTHING`), and `rotateKey` swaps the key, retires the old one and deletes the account's sessions and vaults in one transaction. `src/sqlite.ts` is the reference.
 
-The lower-level functions (`createChallenge`, `proveKey`, `createSession`, `sessionUser`, `endSession`, `putVault`) are exported from `@norastech/keyauth/server` for frameworks that don't speak `Request`/`Response`.
+The lower-level functions (`createChallenge`, `proveKey`, `proveRotation`, `createSession`, `sessionUser`, `endSession`, `putVault`) are exported from `@norastech/keyauth/server` for frameworks that don't speak `Request`/`Response`.
 
 ## Client
 
 | | |
 |---|---|
-| `ensureAccount(opts)` | sign in, or create the account on the first visit |
-| `signIn(keyOrWords, opts)` | another device: the key or its 24 words |
+| `ensureAccount(opts)` | sign in, or create the account on the first visit; `{ state: "created" \| "signed-in", user }` or `{ state: "locked" }` |
+| `hasAccount(opts)` | this browser holds a key (for one-click sign-up) |
+| `signIn(keyOrWords, opts)` | another device: the key or its 24 words (either algorithm) |
 | `signOut(opts)` | ends the session and forgets the key here |
-| `storedSeed(opts)` | the key in this browser, to show or back up |
+| `exportKey(opts)` | the key, to show as 24 words |
+| `rotateKey(opts)` | move the account to a new key when the old one may have leaked |
+| `lockWithPasskey(opts)` | keep only a passkey-sealed copy here (and on the server, as a backup) |
+| `unlock(opts)` | open a locked key with its passkey and sign in |
+| `restoreWithPasskey(opts)` | a new device: pick the passkey, get the account back, still locked |
 
-Options: `basePath` (default `/api/auth`), `app`, `algorithm`, `storage`, `storageKey`, `fetch`.
+Options: `basePath` (default `/api/auth`), `app`, `algorithm`, `store`, `fetch`. The passkey ones also take `rpName` and `userName`. Anything that opens a passkey must run from a click.
 
 `ensureAccount` is safe to call from several places at once (React StrictMode, two tabs): they share
-one sign-up. It checks storage is writable before creating anything. `signIn` replaces the key this
-browser holds, usually the account made on arrival: offer a backup of `storedSeed()` first if it matters.
+one outcome. A new key is kept before the server hears of it, so a failed sign-up retries with the same
+key. `signIn` replaces the key this browser holds, usually the account made on arrival: offer a backup
+first if it matters.
+
+**Where the key lives.** By default in IndexedDB, encrypted under a non-extractable AES key stored next
+to it (`browserSeedStore`). The seed is never plaintext in storage, so tools that sweep localStorage or
+storage dumps for keys find nothing. It does not stop a script running in your page (it can use the same
+CryptoKey) or a copy of the browser profile (the AES key is on that disk too). A plaintext key an earlier
+version left in `localStorage` moves over on first read; pass `browserSeedStore("yourapp.seed")` to adopt
+your own key name (a key with no recorded algorithm is read as ed25519).
+
+**Locking with a passkey** is what protects the key from a script in the page: after `lockWithPasskey`
+this browser keeps only the copy sealed by the passkey's PRF output, and opening it shows the passkey
+prompt. `ensureAccount` never opens it: with no live session it returns `{ state: "locked" }`; call
+`unlock()` from a button.
+
+**Rotation.** `rotateKey` makes a new key (of `algorithm`, so an ed25519 account can move to
+ml-dsa-65), signs the change with the old key, and the server moves the account: same `account.id`,
+every session ended, the old key answers 410 `key-replaced` everywhere. Old backups go stale: show
+the new 24 words and lock with a passkey again. If the reply is lost, the next `ensureAccount` settles
+which key won.
 
 ## Backups
 
 - `@norastech/keyauth/recovery-phrase`: `seedToWords`, `wordsToSeed` (standard BIP39, checksum catches typos and swapped words), plus a 3-question "did you write it down" quiz.
-- `@norastech/keyauth/passkey`: `protectWithPasskey` seals the seed with a passkey's PRF output (AES-256-GCM); post the returned blob to a route that calls `putVault`. `restoreFromPasskey` opens it on a new device.
+- Passkey: the client's `lockWithPasskey` / `restoreWithPasskey` use the handler's `vault` routes. `@norastech/keyauth/passkey` has the pieces (`createPasskeyVault`, `openWithPasskey`, `sealSeed`, `openSeed`) for your own routes.
 
 ## Algorithms
 
@@ -95,11 +131,12 @@ short stable id (SHA-256) to store and put in URLs. One seed derives an independ
 ## Security notes
 
 - The ready-made handler covers CSRF, content type, body size, cookie flags and rate limits (see Server). If you write your own routes, do the same.
-- The seed sits in `localStorage`, so an XSS bug can read it. Keep a strict CSP, and give users a backup (words or passkey).
+- An unlocked key can be read by any script in your page (XSS). Keep a strict CSP, offer `lockWithPasskey`, and give users a backup.
+- Whoever holds the key can rotate it first. Rotation helps when a leak is suspected, not after the thief used it.
 - With your own routes: store the canonical key `proveKey` returns, not the request's string, and key users by your own id with `accountId` unique, as the handler does.
 
 Errors are `KeyauthError` with a stable `code` (and `detail`), so you can word them in your own language.
 
-Runs in browsers, Node 22+, Bun and workers. `@noble/post-quantum` has not had an independent audit yet.
+Runs in browsers, Node 22+ (`node:sqlite` from 22.13), Bun and workers. `@noble/post-quantum` has not had an independent audit yet.
 
 MIT

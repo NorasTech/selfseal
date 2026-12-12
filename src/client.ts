@@ -98,20 +98,20 @@ export function ensureAccount<User = unknown>(o: ClientOptions & { register?: Re
 
     const store = storeOf(o);
     let record = await store.read();
-    if (record?.kind === "locked") return { state: "locked", user: null };
 
     if (record?.next) {
       // A key change whose answer never arrived: the new key works if the server took it.
+      const { next, ...before } = record;
       try {
-        const user = await login<User>(record.next, o);
-        await store.write({ kind: "seed", ...record.next });
+        const user = await login<User>(next, o);
+        await store.write({ kind: "seed", ...next });
         return { state: "signed-in", user };
       } catch (e) {
         if (statusOf(e) !== 404) throw e;
-        record = { kind: "seed", seed: record.seed, algorithm: record.algorithm };
-        await store.write(record);
+        await store.write((record = before));
       }
     }
+    if (record?.kind === "locked") return { state: "locked", user: null };
 
     if (record) {
       try {
@@ -186,10 +186,12 @@ export async function exportKey(o: ClientOptions = {}): Promise<string> {
 export function rotateKey<User = unknown>(o: ClientOptions = {}): Promise<User> {
   return exclusive(o, async () => {
     const store = storeOf(o);
-    const current = await heldKey(await store.read(), o);
+    const original = await store.read();
+    const current = await heldKey(original, o);
     const next: Held = { seed: generateSeed(), algorithm: o.algorithm ?? DEFAULT_ALGORITHM };
-    // Kept before sending: if the answer is lost, the next ensureAccount settles which key won.
-    await store.write({ kind: "seed", ...current, next });
+    // Kept before sending, beside the record as it was (a locked key stays locked): if the answer
+    // is lost, the next ensureAccount settles which key won.
+    await store.write({ ...original!, next });
     try {
       const proof = await signedChallenge(next, o);
       const user = await post<User>(o, "rotate", {
@@ -200,8 +202,8 @@ export function rotateKey<User = unknown>(o: ClientOptions = {}): Promise<User> 
       await store.write({ kind: "seed", ...next });
       return user;
     } catch (e) {
-      // A refusal means the old key stands; a lost answer stays pending.
-      if (statusOf(e) >= 400) await store.write({ kind: "seed", ...current });
+      // A refusal means the old key stands, as it was stored; a lost answer stays pending.
+      if (statusOf(e) >= 400) await store.write(original!);
       throw e;
     }
   });
