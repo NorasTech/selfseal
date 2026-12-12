@@ -37,7 +37,8 @@ challenge; while the session lasts, nothing is signed at all.
 | `unlock()` | Open a locked key with its passkey. |
 | `restoreWithPasskey()` | Get the account back on a new device. |
 
-Every function takes `{ app, basePath = "/api/auth", algorithm, store, fetch }`.
+Every function takes `{ app, basePath = "/api/auth", algorithm, store, fetch }`. More in
+[docs/client.md](docs/client.md).
 
 ## Server
 
@@ -66,11 +67,13 @@ const account = await auth.account(request);
 ```
 
 Same-origin only, JSON only, an `HttpOnly` `__Host-` cookie and rate limits are on by default.
+Options, proxies and writing your own store: [docs/server.md](docs/server.md).
 
 ## Keeping the key
 
 The key lives encrypted in IndexedDB. `lockWithPasskey()` seals it behind a passkey, `rotateKey()`
-moves the account to a new key, and `/recovery-phrase` turns it into 24 words.
+moves the account to a new key, and `/recovery-phrase` turns it into 24 words. What each protects
+against, and what it doesn't: [docs/security.md](docs/security.md).
 
 ## Algorithms
 
