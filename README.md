@@ -1,16 +1,18 @@
+<img src="assets/logo.svg" width="56" height="56" alt="">
+
 # selfseal
 
 Accounts without sign-up. A key made in the browser is the account: no form, no email, no password.
 Post-quantum by default (ML-DSA-65).
 
 ```sh
-npm install @norastech/selfseal
+npm install selfseal
 ```
 
 ## Client
 
 ```ts
-import { ensureAccount, hasAccount } from "@norastech/selfseal/client";
+import { ensureAccount, hasAccount } from "selfseal/client";
 
 // Create an account when the visitor asks for one
 if (await hasAccount()) await ensureAccount({ app: "myapp" });
@@ -42,8 +44,8 @@ Every function takes `{ app, basePath = "/api/auth", algorithm, store, fetch }`.
 ```ts
 // lib/auth.ts
 import { DatabaseSync } from "node:sqlite"; // Bun: import { Database } from "bun:sqlite"
-import { createSelfseal } from "@norastech/selfseal/handler";
-import { sqliteStore } from "@norastech/selfseal/sqlite";
+import { createSelfseal } from "selfseal/handler";
+import { sqliteStore } from "selfseal/sqlite";
 
 export const auth = createSelfseal({
   store: sqliteStore(new DatabaseSync("app.db")),

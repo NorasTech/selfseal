@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@norastech/keyauth",
+      "name": "selfseal",
       "dependencies": {
         "@noble/post-quantum": "0.8.0",
       },
