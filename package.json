@@ -1,6 +1,6 @@
 {
   "name": "selfseal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Accounts that exist the moment someone lands on your site: a key in the browser is the account, no sign-up form, no password",
   "type": "module",
   "license": "MIT",
