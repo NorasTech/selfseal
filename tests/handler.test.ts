@@ -241,6 +241,19 @@ describe("sessions", () => {
     expect([res.status, (await res.json()).id]).toEqual([200, user.id]);
   });
 
+  test("account() takes the Headers a server component has (Next's headers())", async () => {
+    const auth = kauth({ rateLimit: false });
+    const cookie = (await auth.handle(post("register", await proofBody(auth)))).headers.get("set-cookie")!.split(";")[0];
+    // Next fills x-forwarded-proto on every request; http there is local development.
+    expect((await auth.account(new Headers({ cookie, "x-forwarded-proto": "http" })))?.id).toBeString();
+    // Without it the scheme is unknown, so only the __Host- name counts: a plantable plain cookie never does.
+    expect(await auth.account(new Headers({ cookie }))).toBeNull();
+    expect(await auth.account(new Headers({ cookie, "x-forwarded-proto": "https" }))).toBeNull();
+    const secure = cookie.replace(/^keyauth=/, "__Host-keyauth=");
+    expect((await auth.account(new Headers({ cookie: secure })))?.id).toBeString();
+    expect((await auth.account(new Headers({ cookie: secure, "x-forwarded-proto": "https" })))?.id).toBeString();
+  });
+
   test("over https a plain-named cookie (plantable from a subdomain) is ignored; logout clears both names", async () => {
     const auth = kauth({ rateLimit: false });
     const cookie = (await auth.handle(post("register", await proofBody(auth)))).headers.get("set-cookie")!.split(";")[0];

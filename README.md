@@ -38,7 +38,7 @@ import { sqliteStore } from "@norastech/keyauth/sqlite";
 export const auth = createKeyauth({
   store: sqliteStore(new DatabaseSync("app.db")),
   app: "myapp",
-  trustProxy: "x-forwarded-for", // the header your proxy (or `next dev`) sets to the client address
+  trustProxy: "x-forwarded-for", // the header your reverse proxy appends the client address to
 });
 
 // app/api/auth/[...action]/route.ts (Next.js)
@@ -47,7 +47,7 @@ export const POST = (req: Request) => auth.handle(req);
 // or Bun.serve, which knows the client address itself: no trustProxy needed
 Bun.serve({ fetch: (req, server) => auth.handle(req, server) });
 
-// anywhere on the server
+// anywhere on the server: a Request, or in a Next.js server component `await headers()`
 const account = await auth.account(request); // { id, accountId, publicKey, createdAt } or null
 ```
 
@@ -61,7 +61,7 @@ Defaults that are on without configuration:
 - JSON only (415 otherwise) and a 16 KB body cap (413).
 - Session cookie `__Host-keyauth` over HTTPS (also behind a proxy that sends `x-forwarded-proto`): `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`. Over HTTPS only that name is read, so a sibling subdomain can't plant a session. Plain `keyauth` on http for local development.
 - Signing in replaces the browser's previous session; signing out deletes it.
-- Rate limits per client address: 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. The address comes from the runtime (Bun.serve) or the one header `trustProxy` names (for `x-forwarded-for`, its last entry, the one your proxy appended). Headers no proxy overwrites are the client's to forge, so none is trusted by default, and with no address the handler throws rather than limit nobody or everybody. The counts live in one process' memory: with several processes pass your own `rateLimit`, or `false`.
+- Rate limits per client address: 60 challenges/min, 10 sign-ups/10 min, 30 sign-ins/min, answered with 429 and `Retry-After`. The address comes from the runtime (Bun.serve) or the one header `trustProxy` names (for `x-forwarded-for`, its last entry, the one your proxy appended). Next.js (`next start`, `next dev`) fills `x-forwarded-for` only when the request has none, so without a proxy in front the client picks its own address and the limits stop nothing. Behind Cloudflare use `cf-connecting-ip`, or every visitor shares Cloudflare's address. Headers no proxy overwrites are the client's to forge, so none is trusted by default, and with no address the handler throws rather than limit nobody or everybody. The counts live in one process' memory: with several processes pass your own `rateLimit`, or `false`.
 - Key rotation needs the current key's signature, not just a session (see Client).
 
 Options: `basePath`, `view(account)` (what the client gets as `user`), `onRegister` (refuse with a Response: a failed bot check; two racing sign-ups of one key both run it), `sessionTtlMs`, `trustProxy`, `rateLimit`.
@@ -70,7 +70,7 @@ Clients without cookies (a browser extension, a native app) send `session: "toke
 
 ### Your own storage
 
-`createKeyauth` takes any object with the store methods (`ChallengeStore`, `SessionStore`, `AccountStore`, `VaultStore`). `memoryStore()` is for tests. Three rules matter: `takeChallenge` deletes and returns in one step (`DELETE … RETURNING`), `createAccount` inserts only if the account id is new (`ON CONFLICT DO NOTHING`), and `rotateKey` swaps the key, retires the old one and deletes the account's sessions and vaults in one transaction. `src/sqlite.ts` is the reference.
+`createKeyauth` takes any object with the store methods (`ChallengeStore`, `SessionStore`, `AccountStore`, `VaultStore`). `memoryStore()` (from `@norastech/keyauth/server`) is for tests. Three rules matter: `takeChallenge` deletes and returns in one step (`DELETE … RETURNING`), `createAccount` inserts only if the account id is new (`ON CONFLICT DO NOTHING`), and `rotateKey` swaps the key, retires the old one and deletes the account's sessions and vaults in one transaction. `src/sqlite.ts` is the reference.
 
 The lower-level functions (`createChallenge`, `proveKey`, `proveRotation`, `createSession`, `sessionUser`, `endSession`, `putVault`) are exported from `@norastech/keyauth/server` for frameworks that don't speak `Request`/`Response`.
 

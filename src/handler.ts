@@ -111,8 +111,8 @@ const fail = (error: string, status: number, headers?: HeadersInit) => json({ er
 const isHttps = (r: Request) => new URL(r.url).protocol === "https:" || r.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
 // Over https only the __Host- name counts: a sibling subdomain can plant a plain "keyauth" cookie
 // on this host, but not a __Host- one.
-function readCookie(r: Request): string | null {
-  const name = isHttps(r) ? "__Host-keyauth" : "keyauth";
+function readCookie(r: Request, https = isHttps(r)): string | null {
+  const name = https ? "__Host-keyauth" : "keyauth";
   for (const part of (r.headers.get("cookie") ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
     if (k === name && v.join("=")) return v.join("=");
@@ -284,9 +284,17 @@ export function createKeyauth(o: KeyauthOptions) {
     return openSession(request, account, tokenMode, 201);
   }
 
-  /** The signed-in account of a request: its cookie, or a bearer token where you opt in. */
-  async function account(request: Request, { allowBearer = false }: { allowBearer?: boolean } = {}): Promise<Account | null> {
-    const token = (allowBearer ? bearerOf(request) : null) ?? readCookie(request);
+  /**
+   * The signed-in account of a request: its cookie, or a bearer token where you opt in. Takes the
+   * Request, or only its Headers (a Next.js server component's `await headers()`). With Headers the
+   * scheme comes from x-forwarded-proto, which Next always sets; without it only the __Host- cookie
+   * counts, so a plain cookie planted from a sibling subdomain never does.
+   */
+  async function account(source: Request | Headers, { allowBearer = false }: { allowBearer?: boolean } = {}): Promise<Account | null> {
+    const isRequest = typeof (source as Request).url === "string";
+    const request = isRequest ? (source as Request) : ({ headers: source } as Request);
+    const https = isRequest ? isHttps(request) : request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() !== "http";
+    const token = (allowBearer ? bearerOf(request) : null) ?? readCookie(request, https);
     if (!token) return null;
     const id = await sessionUser(o.store, token);
     return id === null ? null : o.store.accountById(id);
