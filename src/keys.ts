@@ -19,6 +19,11 @@ export function authMessage(nonce: string, app = "keyauth"): string {
   return `${app}-auth:v1:${nonce}`;
 }
 
+/** What the current key signs to hand its account to `nextAccountId`. */
+export function rotateMessage(nonce: string, nextAccountId: string, app = "keyauth"): string {
+  return `${app}-rotate:v1:${nonce}:${nextAccountId}`;
+}
+
 export function generateSeed(): string {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }

@@ -11,11 +11,18 @@ export type SqliteStore = ChallengeStore & SessionStore<string> & VaultStore<str
 export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefix?: string } = {}): SqliteStore {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(prefix)) throw new TypeError("prefix must be a plain SQL identifier");
   const t = (name: string) => `${prefix}${name}`;
+  // Several processes (a rolling deploy) share the file: readers don't block the writer, writers wait.
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec("PRAGMA journal_mode = WAL");
   db.exec(`
     CREATE TABLE IF NOT EXISTS ${t("challenges")} (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS ${t("challenges_expiry")} ON ${t("challenges")} (expires_at);
+    CREATE TABLE IF NOT EXISTS ${t("retired_keys")} (account_id TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
+
     CREATE TABLE IF NOT EXISTS ${t("accounts")} (id TEXT PRIMARY KEY, account_id TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ${t("sessions")} (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS ${t("sessions_expiry")} ON ${t("sessions")} (expires_at);
+    CREATE INDEX IF NOT EXISTS ${t("sessions_account")} ON ${t("sessions")} (account_id);
     CREATE TABLE IF NOT EXISTS ${t("vaults")} (credential_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL, created_at INTEGER NOT NULL);
   `);
   // Statements are prepared once; node:sqlite returns undefined and bun:sqlite null for no row.
@@ -33,7 +40,17 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefi
     accountById: q(`SELECT id, account_id, public_key, created_at FROM ${t("accounts")} WHERE id = ?`),
     vaultOwner: q(`SELECT account_id FROM ${t("vaults")} WHERE credential_id = ?`),
     saveVault: q(`INSERT INTO ${t("vaults")} (credential_id, account_id, iv, ciphertext, created_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (credential_id) DO UPDATE SET iv = excluded.iv, ciphertext = excluded.ciphertext`),
+      ON CONFLICT (credential_id) DO UPDATE SET iv = excluded.iv, ciphertext = excluded.ciphertext
+      WHERE ${t("vaults")}.account_id = excluded.account_id`),
+    begin: q("BEGIN IMMEDIATE"),
+    commit: q("COMMIT"),
+    rollback: q("ROLLBACK"),
+    moveKey: q(`UPDATE ${t("accounts")} SET account_id = ?, public_key = ? WHERE id = ? AND account_id = ?
+      AND NOT EXISTS (SELECT 1 FROM ${t("accounts")} WHERE account_id = ?) RETURNING id`),
+    retire: q(`INSERT OR IGNORE INTO ${t("retired_keys")} (account_id, retired_at) VALUES (?, ?)`),
+    endSessions: q(`DELETE FROM ${t("sessions")} WHERE account_id = ?`),
+    dropVaults: q(`DELETE FROM ${t("vaults")} WHERE account_id = ?`),
+    isRetired: q(`SELECT 1 AS x FROM ${t("retired_keys")} WHERE account_id = ?`),
     vault: q(`SELECT iv, ciphertext FROM ${t("vaults")} WHERE credential_id = ?`),
   };
   type Row = Record<string, unknown> | null | undefined;
@@ -49,8 +66,8 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefi
       const r = s.takeChallenge.get(nonce) as Row;
       return r ? Number(r.expires_at) : null;
     },
-    async saveSession(tokenHash, accountId, expiresAt) {
-      s.pruneSessions.run(Date.now());
+    async saveSession(tokenHash, accountId, expiresAt, now) {
+      s.pruneSessions.run(now);
       s.saveSession.run(tokenHash, accountId, expiresAt);
     },
     async findSession(tokenHash, now) {
@@ -68,6 +85,26 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefi
     },
     async accountById(id) {
       return toAccount(s.accountById.get(id) as Row);
+    },
+    async rotateKey(id, from, to) {
+      s.begin.run();
+      try {
+        if (!(s.moveKey.get(to.accountId, to.publicKey, id, from, to.accountId) as Row)) {
+          s.rollback.run();
+          return false;
+        }
+        s.retire.run(from, Date.now());
+        s.endSessions.run(id);
+        s.dropVaults.run(id);
+        s.commit.run();
+        return true;
+      } catch (e) {
+        s.rollback.run();
+        throw e;
+      }
+    },
+    async isRetired(accountId) {
+      return !!(s.isRetired.get(accountId) as Row);
     },
     async vaultOwner(credentialId) {
       const r = s.vaultOwner.get(credentialId) as Row;

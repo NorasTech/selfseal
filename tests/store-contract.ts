@@ -24,7 +24,7 @@ export function storeContract(name: string, make: () => Store) {
 
   test(`${name}: sessions find their account until expiry, and can be deleted`, async () => {
     const s = make();
-    await s.saveSession("h1", "id1", 5000);
+    await s.saveSession("h1", "id1", 5000, 1000);
     expect(await s.findSession("h1", 4999)).toBe("id1");
     expect(await s.findSession("h1", 5000)).toBeNull();
     await s.deleteSession("h1");
@@ -49,5 +49,37 @@ export function storeContract(name: string, make: () => Store) {
     expect(await s.vault("c1")).toEqual({ iv: "iv2", ciphertext: "ct2" });
     expect(await s.vault("none")).toBeNull();
     expect(await s.vaultOwner("none")).toBeNull();
+  });
+
+  test(`${name}: rotating a key swaps it, retires the old one, and ends sessions and vaults`, async () => {
+    const s = make();
+    await s.createAccount(account(1));
+    await s.saveSession("h1", "id1", 9000, 1000);
+    await s.saveVault({ credentialId: "c1", iv: "iv", ciphertext: "ct" }, "id1", 1);
+    expect(await s.rotateKey("id1", "acc1", { accountId: "acc9", publicKey: "ml-dsa-65:pk9" })).toBe(true);
+    expect(await s.findAccount("acc1")).toBeNull();
+    expect(await s.findAccount("acc9")).toEqual({ ...account(1), accountId: "acc9", publicKey: "ml-dsa-65:pk9" });
+    expect(await s.isRetired("acc1")).toBe(true);
+    expect(await s.isRetired("acc9")).toBe(false);
+    expect(await s.findSession("h1", 0)).toBeNull();
+    expect(await s.vault("c1")).toBeNull();
+  });
+
+  test(`${name}: a rotation from a key the account no longer has, or onto a taken key, changes nothing`, async () => {
+    const s = make();
+    await s.createAccount(account(1));
+    await s.createAccount(account(2));
+    expect(await s.rotateKey("id1", "acc-stale", { accountId: "acc9", publicKey: "x" })).toBe(false);
+    expect(await s.rotateKey("id1", "acc1", { accountId: "acc2", publicKey: "x" })).toBe(false);
+    expect(await s.findAccount("acc1")).toEqual(account(1));
+    expect(await s.isRetired("acc1")).toBe(false);
+  });
+
+  test(`${name}: a passkey bound to one account is never moved to another`, async () => {
+    const s = make();
+    await s.saveVault({ credentialId: "c1", iv: "iv", ciphertext: "ct" }, "id1", 1);
+    await s.saveVault({ credentialId: "c1", iv: "evil", ciphertext: "evil" }, "id2", 2);
+    expect(await s.vaultOwner("c1")).toBe("id1");
+    expect(await s.vault("c1")).toEqual({ iv: "iv", ciphertext: "ct" });
   });
 }

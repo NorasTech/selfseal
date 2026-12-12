@@ -2,7 +2,7 @@
 // you provide (three small async interfaces; any database fits). Isomorphic WebCrypto, no node: imports.
 import { randomToken, sha256 } from "./base64.js";
 import { KeyauthError } from "./errors.js";
-import { accountId, authMessage, canonicalPublicKey, verifySignature } from "./keys.js";
+import { accountId, authMessage, canonicalPublicKey, rotateMessage, verifySignature } from "./keys.js";
 
 export type UserId = string | number;
 type Clock = { now?: () => number };
@@ -15,7 +15,8 @@ export interface ChallengeStore {
 }
 
 export interface SessionStore<U extends UserId = UserId> {
-  saveSession(tokenHash: string, userId: U, expiresAt: number): Promise<void>;
+  /** Also a good moment to delete sessions whose expiresAt is not after `now`. */
+  saveSession(tokenHash: string, userId: U, expiresAt: number, now: number): Promise<void>;
   /** The user of an unexpired session (expiresAt > now), or null. */
   findSession(tokenHash: string, now: number): Promise<U | null>;
   deleteSession(tokenHash: string): Promise<void>;
@@ -25,7 +26,7 @@ export type VaultBlob = { credentialId: string; iv: string; ciphertext: string }
 
 export interface VaultStore<U extends UserId = UserId> {
   vaultOwner(credentialId: string): Promise<U | null>;
-  /** Insert, or replace iv and ciphertext of the same credential. */
+  /** Insert, or replace iv and ciphertext of the same credential only if `userId` already owns it. */
   saveVault(vault: VaultBlob, userId: U, now: number): Promise<void>;
   vault(credentialId: string): Promise<{ iv: string; ciphertext: string } | null>;
 }
@@ -38,6 +39,14 @@ export interface AccountStore {
   createAccount(account: Account): Promise<boolean>;
   findAccount(accountId: string): Promise<Account | null>;
   accountById(id: string): Promise<Account | null>;
+  /**
+   * In one transaction: move account `id` from key `from` to `to`, record `from` as retired, delete
+   * the account's sessions and passkey vaults (they seal the old seed). False, changing nothing,
+   * if the account no longer has key `from` or `to` belongs to an account.
+   */
+  rotateKey(id: string, from: string, to: { accountId: string; publicKey: string }): Promise<boolean>;
+  /** True for an account id that was rotated away from: it must not sign in or sign up again. */
+  isRetired(accountId: string): Promise<boolean>;
 }
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
@@ -67,6 +76,29 @@ export async function proveKey(store: ChallengeStore, body: unknown, { now = Dat
   return { ok: true, publicKey: canonicalPublicKey(b.publicKey), accountId: await accountId(b.publicKey) };
 }
 
+export type RotationProof =
+  | { ok: true; previous: { publicKey: string; accountId: string }; next: { publicKey: string; accountId: string } }
+  | { ok: false; reason: "bad-request" | "expired" | "invalid-signature" };
+
+/**
+ * Checks a key change ({ publicKey, nonce, signature, previousKey, previousSignature }): the new key
+ * proves itself as at sign-in, and the current key signs rotateMessage(nonce, new account id), so
+ * neither a stolen session nor the new key alone can move an account.
+ */
+export async function proveRotation(store: ChallengeStore, body: unknown, opts: Clock & { app?: string } = {}): Promise<RotationProof> {
+  const b = body as Record<string, unknown> | null;
+  if (!b || typeof b.previousKey !== "string" || typeof b.previousSignature !== "string") return { ok: false, reason: "bad-request" };
+  const next = await proveKey(store, b, opts);
+  if (!next.ok) return next;
+  const message = rotateMessage(b.nonce as string, next.accountId, opts.app);
+  if (!(await verifySignature(b.previousKey, message, b.previousSignature))) return { ok: false, reason: "invalid-signature" };
+  return {
+    ok: true,
+    previous: { publicKey: canonicalPublicKey(b.previousKey), accountId: await accountId(b.previousKey) },
+    next: { publicKey: next.publicKey, accountId: next.accountId },
+  };
+}
+
 /** The token goes to the client (cookie or bearer); the store keeps only its SHA-256. */
 export async function createSession<U extends UserId>(
   store: SessionStore<U>,
@@ -75,7 +107,7 @@ export async function createSession<U extends UserId>(
 ): Promise<{ token: string; expiresAt: number }> {
   const token = randomToken(32);
   const expiresAt = now() + ttlMs;
-  await store.saveSession(await sha256(token), userId, expiresAt);
+  await store.saveSession(await sha256(token), userId, expiresAt, now());
   return { token, expiresAt };
 }
 
@@ -114,7 +146,21 @@ export function memoryStore<U extends UserId = UserId>() {
   const sessions = new Map<string, { userId: U; expiresAt: number }>();
   const vaults = new Map<string, { userId: U; iv: string; ciphertext: string }>();
   const accounts = new Map<string, Account>();
+  const retired = new Set<string>();
   return {
+    async rotateKey(id: string, from: string, to: { accountId: string; publicKey: string }) {
+      const a = accounts.get(from);
+      if (!a || a.id !== id || accounts.has(to.accountId)) return false;
+      accounts.delete(from);
+      accounts.set(to.accountId, { ...a, ...to });
+      retired.add(from);
+      for (const [h, s] of sessions) if (s.userId === (id as unknown as U)) sessions.delete(h);
+      for (const [c, v] of vaults) if (v.userId === (id as unknown as U)) vaults.delete(c);
+      return true;
+    },
+    async isRetired(accountId: string) {
+      return retired.has(accountId);
+    },
     async createAccount(a: Account) {
       if (accounts.has(a.accountId)) return false;
       accounts.set(a.accountId, { ...a });
@@ -137,7 +183,8 @@ export function memoryStore<U extends UserId = UserId>() {
       challenges.delete(nonce);
       return e ?? null;
     },
-    async saveSession(tokenHash: string, userId: U, expiresAt: number) {
+    async saveSession(tokenHash: string, userId: U, expiresAt: number, now: number) {
+      for (const [h, x] of sessions) if (x.expiresAt <= now) sessions.delete(h);
       sessions.set(tokenHash, { userId, expiresAt });
     },
     async findSession(tokenHash: string, now: number) {
@@ -151,6 +198,8 @@ export function memoryStore<U extends UserId = UserId>() {
       return vaults.get(credentialId)?.userId ?? null;
     },
     async saveVault({ credentialId, iv, ciphertext }: VaultBlob, userId: U) {
+      const owner = vaults.get(credentialId)?.userId;
+      if (owner !== undefined && owner !== userId) return;
       vaults.set(credentialId, { userId, iv, ciphertext });
     },
     async vault(credentialId: string) {

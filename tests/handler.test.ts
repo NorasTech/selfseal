@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ensureAccount, signOut } from "../src/client.js";
 import { createKeyauth, memoryLimiter, type KeyauthOptions } from "../src/handler.js";
-import { authMessage, generateSeed, seedToKeys, signMessage } from "../src/index.js";
+import { accountId, authMessage, generateSeed, rotateMessage, seedToKeys, signMessage } from "../src/index.js";
 import { memoryStore } from "../src/server.js";
 
 const ORIGIN = "http://site.test";
@@ -135,10 +135,6 @@ describe("request checks", () => {
     expect(res.status).toBe(200);
   });
 
-  test("allowedOrigins admits another origin of the app", async () => {
-    const auth = createKeyauth({ store: memoryStore<string>(), app: "t", allowedOrigins: ["https://app.site.test"] });
-    expect((await auth.handle(post("challenge", {}, { origin: "https://app.site.test", "sec-fetch-site": "same-site" }))).status).toBe(200);
-  });
 
   test("a streamed body with no length is cut off at the cap", async () => {
     const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
@@ -194,11 +190,22 @@ describe("request checks", () => {
 });
 
 describe("rate limits", () => {
-  test("the client key is the address the nearest proxy saw, not one the client wrote first", async () => {
+  test("forwarding headers are trusted only when trustProxy names the one your proxy sets", async () => {
+    const seen: (string | null)[] = [];
+    const limiter = (_b: string, key: string) => (seen.push(key), 0);
+    const plain = createKeyauth({ store: memoryStore<string>(), app: "t", rateLimit: limiter });
+    await plain.handle(post("challenge", {}, { "x-forwarded-for": "6.6.6.6", "cf-connecting-ip": "6.6.6.6" }));
+    expect(seen).toEqual([]); // no trusted address: not limited, rather than everyone sharing one bucket
+    const proxied = createKeyauth({ store: memoryStore<string>(), app: "t", rateLimit: limiter, trustProxy: "x-forwarded-for" });
+    await proxied.handle(post("challenge", {}, { "x-forwarded-for": "6.6.6.6, 10.0.0.7", "cf-connecting-ip": "1.2.3.4" }));
+    expect(seen).toEqual(["10.0.0.7"]);
+  });
+
+  test("a runtime that knows the socket address (Bun.serve) is used without configuration", async () => {
     const seen: string[] = [];
     const auth = createKeyauth({ store: memoryStore<string>(), app: "t", rateLimit: (_b, key) => (seen.push(key), 0) });
-    await auth.handle(post("challenge", {}, { "x-forwarded-for": "6.6.6.6, 10.0.0.7" }));
-    expect(seen).toEqual(["10.0.0.7"]);
+    await auth.handle(post("challenge", {}, { "x-forwarded-for": "6.6.6.6" }), { requestIP: () => ({ address: "9.9.9.9" }) });
+    expect(seen).toEqual(["9.9.9.9"]);
   });
 
   test("the limiter's memory stays bounded under many addresses", () => {
@@ -208,7 +215,7 @@ describe("rate limits", () => {
   });
 
   test("challenges are limited per client address, and the limit is per address", async () => {
-    const auth = createKeyauth({ store: memoryStore<string>(), app: "t", rateLimit: memoryLimiter({ challenge: [2, 60_000] }) });
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t", trustProxy: "x-real-ip", rateLimit: memoryLimiter({ challenge: [2, 60_000] }) });
     const from = (ip: string) => auth.handle(post("challenge", {}, { "x-real-ip": ip }));
     expect((await from("1.1.1.1")).status).toBe(200);
     expect((await from("1.1.1.1")).status).toBe(200);
@@ -233,6 +240,124 @@ describe("rate limits", () => {
   });
 });
 
+describe("origin checks", () => {
+  test("a challenge can be fetched from anywhere: it sets nothing", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    expect((await auth.handle(post("challenge", {}, { origin: "chrome-extension://abc", "sec-fetch-site": "cross-site" }))).status).toBe(200);
+  });
+
+  test("Origin: null or a malformed Origin is refused, not a crash", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const body = await proofBody(auth);
+    for (const origin of ["null", "::nonsense"]) expect((await auth.handle(post("login", body, { origin, "sec-fetch-site": "" }))).status).toBe(403);
+  });
+
+  test("Sec-Fetch-Site: same-origin is believed even when a proxy rewrote Host", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const res = await auth.handle(post("register", await proofBody(auth), { host: "internal:3000" }));
+    expect(res.status).toBe(201);
+  });
+});
+
+describe("sessions", () => {
+  test("POST /session answers with the signed-in account, or 401", async () => {
+    const b = browser();
+    expect((await b.fetch("/api/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+    const { user } = await ensureAccount<{ id: string }>(b.client);
+    const res = await b.fetch("/api/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    expect([res.status, (await res.json()).id]).toEqual([200, user.id]);
+  });
+
+  test("a cookie set over http is still read and cleared after the proxy starts saying https", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const set = (await auth.handle(post("register", await proofBody(auth)))).headers.get("set-cookie")!;
+    const cookie = set.split(";")[0];
+    const req = new Request(`${ORIGIN}/`, { headers: { cookie, "x-forwarded-proto": "https" } });
+    expect(await auth.account(req)).not.toBeNull();
+    const out = await auth.handle(post("logout", {}, { cookie, "x-forwarded-proto": "https" }));
+    const cleared = out.headers.getSetCookie();
+    expect(cleared.some((c) => c.startsWith("keyauth=;"))).toBe(true);
+    expect(cleared.some((c) => c.startsWith("__Host-keyauth=;"))).toBe(true);
+    expect(await auth.account(req)).toBeNull();
+  });
+});
+
+describe("key rotation", () => {
+  async function rotateBody(auth: ReturnType<typeof createKeyauth>, oldSeed: string, oldAlg: "ed25519" | "ml-dsa-65" = "ml-dsa-65") {
+    const next = generateSeed();
+    const { publicKey } = await seedToKeys(next);
+    const { nonce } = await (await auth.handle(post("challenge", {}))).json();
+    return {
+      next,
+      body: {
+        publicKey,
+        nonce,
+        signature: await signMessage(next, authMessage(nonce, "t")),
+        previousKey: (await seedToKeys(oldSeed, oldAlg)).publicKey,
+        previousSignature: await signMessage(oldSeed, rotateMessage(nonce, await accountId(publicKey), "t"), oldAlg),
+      },
+    };
+  }
+
+  async function registered(auth: ReturnType<typeof createKeyauth>, alg: "ed25519" | "ml-dsa-65" = "ml-dsa-65") {
+    const seed = generateSeed();
+    const { nonce } = await (await auth.handle(post("challenge", {}))).json();
+    const res = await auth.handle(post("register", { publicKey: (await seedToKeys(seed, alg)).publicKey, nonce, signature: await signMessage(seed, authMessage(nonce, "t"), alg) }));
+    return { seed, user: (await res.json()) as { id: string }, cookie: res.headers.get("set-cookie")!.split(";")[0] };
+  }
+
+  test("the account moves to the new key: same id, old key retired (410), old sessions ended", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const { seed, user, cookie } = await registered(auth);
+    const { next, body } = await rotateBody(auth, seed);
+    const res = await auth.handle(post("rotate", body));
+    expect([res.status, (await res.json()).id]).toEqual([200, user.id]);
+    expect(await auth.account(new Request(`${ORIGIN}/`, { headers: { cookie } }))).toBeNull();
+
+    const old = await auth.handle(post("login", await proofFor(auth, seed)));
+    expect([old.status, (await old.json()).error]).toEqual([410, "key-replaced"]);
+    expect((await auth.handle(post("register", await proofFor(auth, seed)))).status).toBe(410);
+    expect((await auth.handle(post("login", await proofFor(auth, next)))).status).toBe(200);
+  });
+
+  test("an ed25519 account can rotate onto ml-dsa-65", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const { seed, user } = await registered(auth, "ed25519");
+    const res = await auth.handle(post("rotate", (await rotateBody(auth, seed, "ed25519")).body));
+    expect([res.status, (await res.json()).id]).toEqual([200, user.id]);
+  });
+
+  test("without the current key's signature nothing moves", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const { seed } = await registered(auth);
+    const { body } = await rotateBody(auth, seed);
+    const forged = await auth.handle(post("rotate", { ...body, previousSignature: body.signature }));
+    expect(forged.status).toBe(401);
+    expect((await auth.handle(post("login", await proofFor(auth, seed)))).status).toBe(200);
+  });
+
+  test("a key that has no account cannot rotate", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    expect((await auth.handle(post("rotate", (await rotateBody(auth, generateSeed())).body))).status).toBe(404);
+  });
+});
+
+describe("passkey vaults", () => {
+  const blob = { credentialId: "Y3JlZA", iv: "aXZpdml2aXZpdml2", ciphertext: "Y2lwaGVy" };
+
+  test("saving needs a session; opening returns the sealed blob by credential id", async () => {
+    const b = browser();
+    const send = (route: string, body: unknown) => b.fetch(`/api/auth/${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await send("vault", blob)).status).toBe(401);
+    await ensureAccount(b.client);
+    expect((await send("vault", blob)).status).toBe(200);
+    const opened = await send("vault/open", { credentialId: blob.credentialId });
+    expect(await opened.json()).toEqual({ iv: blob.iv, ciphertext: blob.ciphertext });
+    expect((await send("vault/open", { credentialId: "bm9uZQ" })).status).toBe(404);
+    expect((await send("vault", { ...blob, iv: "!" })).status).toBe(400);
+  });
+});
+
 describe("tokens for clients without cookies (extensions, apps)", () => {
   test("session: 'token' returns a bearer token instead of a cookie, honoured only where allowed", async () => {
     const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
@@ -244,4 +369,19 @@ describe("tokens for clients without cookies (extensions, apps)", () => {
     expect((await auth.account(req, { allowBearer: true }))?.id).toBe(user.id);
     expect(await auth.account(req)).toBeNull();
   });
+
+  test("token mode never reads or clears the cookie session", async () => {
+    const auth = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const cookie = (await auth.handle(post("register", await proofBody(auth)))).headers.get("set-cookie")!.split(";")[0];
+    const out = await auth.handle(post("logout", { session: "token" }, { cookie, "sec-fetch-site": "cross-site" }));
+    expect(out.headers.get("set-cookie")).toBeNull();
+    expect(await auth.account(new Request(`${ORIGIN}/`, { headers: { cookie } }))).not.toBeNull();
+    await auth.handle(post("login", await proofBody(auth, { session: "token" }), { cookie }));
+    expect(await auth.account(new Request(`${ORIGIN}/`, { headers: { cookie } }))).not.toBeNull();
+  });
 });
+
+async function proofFor(auth: ReturnType<typeof createKeyauth>, seed: string) {
+  const { nonce } = await (await auth.handle(post("challenge", {}))).json();
+  return { publicKey: (await seedToKeys(seed)).publicKey, nonce, signature: await signMessage(seed, authMessage(nonce, "t")) };
+}

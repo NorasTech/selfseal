@@ -8,6 +8,7 @@ export {
   DEFAULT_ALGORITHM,
   generateSeed,
   parsePublicKey,
+  rotateMessage,
   seedToKeys,
   signMessage,
   verifySignature,
