@@ -146,6 +146,55 @@ describe("key rotation", () => {
     expect(settled?.kind === "seed" && !settled.next && settled.seed).toBe(pending!.kind === "seed" ? pending!.next!.seed : "");
   });
 
+  test("a server error after the rotation committed keeps the new key pending, not lost", async () => {
+    const s = site();
+    const b = browser(s);
+    const { user } = await ensureAccount<{ id: string }>(b.client);
+    const gateway = { ...b.client, fetch: (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const res = await b.fetch(i, init);
+      return String(i).endsWith("/rotate") ? new Response("bad gateway", { status: 502 }) : res; // committed, reply replaced
+    }) as typeof fetch };
+    await expect(rotateKey(gateway)).rejects.toThrow();
+    const later = { ...browser(s).client, store: b.seeds };
+    expect(await ensureAccount(later)).toEqual({ state: "signed-in", user: user! });
+  });
+
+  test("a pending rotation is not dropped while it may still land, nor overwritten by another rotation", async () => {
+    const s = site();
+    const b = browser(s);
+    await ensureAccount(b.client);
+    const old = await b.seeds.read();
+    const next = { seed: generateSeed(), algorithm: "ml-dsa-65" as const, at: Date.now() };
+    await b.seeds.write({ ...old!, next });
+    const fresh = { ...browser(s).client, store: b.seeds };
+    expect((await ensureAccount(fresh)).state).toBe("signed-in"); // the old key still works meanwhile
+    expect((await b.seeds.read())?.next).toEqual(next);
+    expect(((await rotateKey(fresh).catch((e) => e)) as { code: string }).code).toBe("rotation-pending");
+    expect((await b.seeds.read())?.next).toEqual(next);
+  });
+
+  test("a pending rotation older than a challenge's life that never landed is dropped", async () => {
+    const s = site();
+    const b = browser(s);
+    await ensureAccount(b.client);
+    const old = await b.seeds.read();
+    await b.seeds.write({ ...old!, next: { seed: generateSeed(), algorithm: "ml-dsa-65", at: Date.now() - 7 * 60_000 } });
+    await ensureAccount({ ...browser(s).client, store: b.seeds });
+    expect(await b.seeds.read()).toEqual(old);
+  });
+
+  test("an operation started while another runs does its own work, not the other's", async () => {
+    const s = site();
+    const b = browser(s);
+    await ensureAccount(b.client);
+    const before = await exportKey(b.client);
+    const fresh = { ...browser(s).client, store: b.seeds };
+    const [state, rotated] = await Promise.all([ensureAccount<{ id: string }>(fresh), rotateKey<{ id: string }>(fresh)]);
+    expect(state.state).toBe("signed-in");
+    expect(rotated.id).toBe(state.user!.id);
+    expect(await exportKey(b.client)).not.toBe(before);
+  });
+
   test("a refused rotation leaves the old key in place", async () => {
     const b = browser();
     await ensureAccount(b.client);
@@ -174,12 +223,12 @@ describe("locked keys", () => {
     await ensureAccount(won.client);
     const newKey = await exportKey(won.client);
     const later = browser(s);
-    await later.seeds.write({ ...locked, next: { seed: newKey, algorithm: "ml-dsa-65" } });
+    await later.seeds.write({ ...locked, next: { seed: newKey, algorithm: "ml-dsa-65", at: Date.now() } });
     expect((await ensureAccount(later.client)).state).toBe("signed-in");
     expect(await later.seeds.read()).toEqual({ kind: "seed", seed: newKey, algorithm: "ml-dsa-65" });
     // The server never took it (404): the locked record comes back exactly, still locked.
     const lost = browser(s);
-    await lost.seeds.write({ ...locked, next: { seed: generateSeed(), algorithm: "ml-dsa-65" } });
+    await lost.seeds.write({ ...locked, next: { seed: generateSeed(), algorithm: "ml-dsa-65", at: 0 } });
     expect(await ensureAccount(lost.client)).toEqual({ state: "locked", user: null });
     expect(await lost.seeds.read()).toEqual(locked);
   });

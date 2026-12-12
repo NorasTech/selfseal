@@ -11,7 +11,8 @@ export type KeyauthErrorCode =
   | "passkey-cancelled"
   | "passkey-unsupported"
   | "storage-unavailable"
-  | "no-key";
+  | "no-key"
+  | "rotation-pending";
 
 const TEXT: Record<KeyauthErrorCode, (detail?: string) => string> = {
   "invalid-seed": () => "Invalid key: it must be 32 bytes",
@@ -26,6 +27,7 @@ const TEXT: Record<KeyauthErrorCode, (detail?: string) => string> = {
   "passkey-unsupported": () => "This device's passkey can't protect your key; save it to your password manager instead",
   "storage-unavailable": () => "This browser can't keep your key here (private mode or storage turned off)",
   "no-key": () => "There is no key in this browser",
+  "rotation-pending": () => "A key change is still being confirmed; try again in a few minutes",
 };
 
 export class KeyauthError extends Error {

@@ -8,6 +8,8 @@ import { KeyauthError } from "./errors.js";
 import { ALGORITHMS, type Algorithm } from "./keys.js";
 
 export type Held = { seed: string; algorithm: Algorithm };
+/** A key sent to the server in a rotation; `at` is when, so a reply still in flight isn't given up early. */
+export type Pending = Held & { at: number };
 
 export type SeedRecord = (
   | ({ kind: "seed" } & Held)
@@ -15,7 +17,7 @@ export type SeedRecord = (
   | { kind: "locked"; algorithm: Algorithm; credentialId: string; iv: string; ciphertext: string }
 ) & {
   /** A new key sent to the server (rotateKey) but not yet confirmed; settled on the next sign-in. */
-  next?: Held;
+  next?: Pending;
 };
 
 export interface SeedStore {
@@ -65,6 +67,7 @@ async function run<T>(mode: IDBTransactionMode, op: (t: IDBObjectStore) => IDBRe
   try {
     const tx = db.transaction(TABLE, mode);
     const result = done(op(tx.objectStore(TABLE)));
+    result.catch(() => {}); // the transaction's own failure below is the one reported
     // A write counts only once its transaction committed.
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
@@ -102,7 +105,11 @@ export function browserSeedStore(name = "keyauth.seed"): SeedStore {
     const ls = (globalThis as { localStorage?: Storage }).localStorage;
     const seed = ls?.getItem(name);
     if (!ls || !seed) return null;
-    fromBase64Url(seed); // a value that isn't a key stays where it is, untouched
+    try {
+      if (fromBase64Url(seed).length !== 32) return null;
+    } catch {
+      return null; // not a key: left where it is, untouched
+    }
     const a = ls.getItem(`${name}.algorithm`);
     const record: SeedRecord = { kind: "seed", seed, algorithm: isAlgorithm(a) ? a : "ed25519" };
     await write(record);

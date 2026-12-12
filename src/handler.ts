@@ -232,6 +232,8 @@ export function createKeyauth(o: KeyauthOptions) {
         return account ? json(view(account)) : fail("no-session", 401);
       }
       case "vault": {
+        const tooMany = await limited("register", request, peer);
+        if (tooMany) return tooMany;
         const account = await sessionAccount(request, tokenMode);
         if (!account) return fail("no-session", 401);
         try {
@@ -253,6 +255,7 @@ export function createKeyauth(o: KeyauthOptions) {
         if (tooMany) return tooMany;
         const proof = await proveRotation(o.store, body, { app: o.app });
         if (!proof.ok) return fail(proof.reason, proof.reason === "bad-request" ? 400 : 401);
+        if (await o.store.isRetired(proof.next.accountId)) return fail("key-replaced", 410);
         const account = await o.store.findAccount(proof.previous.accountId);
         if (!account) return (await o.store.isRetired(proof.previous.accountId)) ? fail("key-replaced", 410) : fail("no-account", 404);
         if (!(await o.store.rotateKey(account.id, proof.previous.accountId, proof.next))) return fail("key-taken", 409);

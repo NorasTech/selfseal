@@ -82,4 +82,13 @@ export function storeContract(name: string, make: () => Store) {
     expect(await s.vaultOwner("c1")).toBe("id1");
     expect(await s.vault("c1")).toEqual({ iv: "iv", ciphertext: "ct" });
   });
+
+  test(`${name}: no account can rotate onto a retired key`, async () => {
+    const s = make();
+    await s.createAccount(account(1));
+    await s.createAccount(account(2));
+    expect(await s.rotateKey("id1", "acc1", { accountId: "acc9", publicKey: "x" })).toBe(true); // acc1 retired
+    expect(await s.rotateKey("id2", "acc2", { accountId: "acc1", publicKey: "y" })).toBe(false);
+    expect(await s.findAccount("acc1")).toBeNull();
+  });
 }

@@ -45,7 +45,8 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "check:node": "bun run build && node scripts/node-check.mjs"
   },
   "publishConfig": {
     "access": "public"

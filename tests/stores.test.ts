@@ -4,7 +4,7 @@ import { memoryStore } from "../src/server.js";
 import { sqliteStore } from "../src/sqlite.js";
 import { storeContract } from "./store-contract.js";
 
-// node:sqlite runs in the Node smoke script (scripts/node-check.mjs); bun has no node:sqlite.
+// node:sqlite runs in the Node smoke script (bun run check:node); bun has no node:sqlite.
 
 describe("memoryStore", () => storeContract("memory", () => memoryStore<string>()));
 describe("sqliteStore (bun:sqlite)", () => {

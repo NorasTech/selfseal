@@ -42,7 +42,7 @@ export interface AccountStore {
   /**
    * In one transaction: move account `id` from key `from` to `to`, record `from` as retired, delete
    * the account's sessions and passkey vaults (they seal the old seed). False, changing nothing,
-   * if the account no longer has key `from` or `to` belongs to an account.
+   * if the account no longer has key `from`, or `to` belongs to an account or was retired.
    */
   rotateKey(id: string, from: string, to: { accountId: string; publicKey: string }): Promise<boolean>;
   /** True for an account id that was rotated away from: it must not sign in or sign up again. */
@@ -150,7 +150,7 @@ export function memoryStore<U extends UserId = UserId>() {
   return {
     async rotateKey(id: string, from: string, to: { accountId: string; publicKey: string }) {
       const a = accounts.get(from);
-      if (!a || a.id !== id || accounts.has(to.accountId)) return false;
+      if (!a || a.id !== id || accounts.has(to.accountId) || retired.has(to.accountId)) return false;
       accounts.delete(from);
       accounts.set(to.accountId, { ...a, ...to });
       retired.add(from);

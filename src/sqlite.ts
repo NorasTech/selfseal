@@ -46,7 +46,8 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefi
     commit: q("COMMIT"),
     rollback: q("ROLLBACK"),
     moveKey: q(`UPDATE ${t("accounts")} SET account_id = ?, public_key = ? WHERE id = ? AND account_id = ?
-      AND NOT EXISTS (SELECT 1 FROM ${t("accounts")} WHERE account_id = ?) RETURNING id`),
+      AND NOT EXISTS (SELECT 1 FROM ${t("accounts")} WHERE account_id = ?)
+      AND NOT EXISTS (SELECT 1 FROM ${t("retired_keys")} WHERE account_id = ?) RETURNING id`),
     retire: q(`INSERT OR IGNORE INTO ${t("retired_keys")} (account_id, retired_at) VALUES (?, ?)`),
     endSessions: q(`DELETE FROM ${t("sessions")} WHERE account_id = ?`),
     dropVaults: q(`DELETE FROM ${t("vaults")} WHERE account_id = ?`),
@@ -89,7 +90,7 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefi
     async rotateKey(id, from, to) {
       s.begin.run();
       try {
-        if (!(s.moveKey.get(to.accountId, to.publicKey, id, from, to.accountId) as Row)) {
+        if (!(s.moveKey.get(to.accountId, to.publicKey, id, from, to.accountId, to.accountId) as Row)) {
           s.rollback.run();
           return false;
         }
@@ -99,7 +100,11 @@ export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefi
         s.commit.run();
         return true;
       } catch (e) {
-        s.rollback.run();
+        try {
+          s.rollback.run();
+        } catch {
+          // SQLite may have rolled back already (a failed COMMIT); the first error is the one to see.
+        }
         throw e;
       }
     },

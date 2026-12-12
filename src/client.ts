@@ -67,16 +67,50 @@ async function currentSession<User>(o: ClientOptions): Promise<User | null> {
   }
 }
 
-// One change at a time per store: across tabs with Web Locks, within a page by sharing the promise.
-const inFlight = new Map<string, Promise<unknown>>();
+// One change at a time per store: across tabs with Web Locks, within a page by a queue. Only
+// ensureAccount calls share a running call's outcome; anything else waits its turn and does its own work.
+const queues = new Map<string, Promise<unknown>>();
+const runningEnsure = new Map<string, Promise<unknown>>();
 function exclusive<T>(o: ClientOptions, run: () => Promise<T>): Promise<T> {
   const name = storeOf(o).name;
-  const pending = inFlight.get(name);
-  if (pending) return pending as Promise<T>;
   const locks = (globalThis.navigator as Navigator | undefined)?.locks;
-  const p = (locks ? (locks.request(name, run) as Promise<T>) : run()).finally(() => inFlight.delete(name));
-  inFlight.set(name, p);
+  const p = (queues.get(name) ?? Promise.resolve()).catch(() => {}).then(() => (locks ? (locks.request(name, run) as Promise<T>) : run()));
+  const tail = p.catch(() => {});
+  queues.set(name, tail);
+  void tail.then(() => queues.get(name) === tail && queues.delete(name));
   return p;
+}
+function shared<T>(o: ClientOptions, run: () => Promise<T>): Promise<T> {
+  const name = storeOf(o).name;
+  const running = runningEnsure.get(name);
+  if (running) return running as Promise<T>;
+  const p = exclusive(o, run).finally(() => runningEnsure.delete(name));
+  runningEnsure.set(name, p);
+  return p;
+}
+
+// How long a rotation reply may still be in flight: the challenge's life (5 min) and a margin.
+const PENDING_MS = 6 * 60_000;
+const refused = (e: unknown) => [400, 401, 403, 404, 409, 410, 415, 429].includes(statusOf(e));
+
+/**
+ * Settles a rotation whose answer never arrived. The new key signing in means the server took it.
+ * "no-account" for it means not yet: given up only once no reply could still land.
+ */
+async function settle<User>(record: SeedRecord, o: ClientOptions): Promise<{ record: SeedRecord; user?: User }> {
+  if (!record.next) return { record };
+  const { next, ...before } = record;
+  try {
+    const user = await login<User>(next, o);
+    const promoted: SeedRecord = { kind: "seed", seed: next.seed, algorithm: next.algorithm };
+    await storeOf(o).write(promoted);
+    return { record: promoted, user };
+  } catch (e) {
+    if (!(e instanceof KeyauthHttpError && e.message === "no-account")) throw e;
+    if (Date.now() - next.at < PENDING_MS) return { record };
+    await storeOf(o).write(before);
+    return { record: before };
+  }
 }
 
 /** True when this browser holds a key (readable or passkey-locked). One-click sign-up: run ensureAccount on load only then. */
@@ -92,24 +126,17 @@ export async function hasAccount(o: ClientOptions = {}): Promise<boolean> {
  * A key replaced from another device throws KeyauthHttpError 410 "key-replaced".
  */
 export function ensureAccount<User = unknown>(o: ClientOptions & { register?: Record<string, unknown> } = {}): Promise<AccountState<User>> {
-  return exclusive(o, async () => {
+  return shared(o, async () => {
     const live = await currentSession<User>(o);
     if (live !== null) return { state: "signed-in", user: live };
 
     const store = storeOf(o);
     let record = await store.read();
 
-    if (record?.next) {
-      // A key change whose answer never arrived: the new key works if the server took it.
-      const { next, ...before } = record;
-      try {
-        const user = await login<User>(next, o);
-        await store.write({ kind: "seed", ...next });
-        return { state: "signed-in", user };
-      } catch (e) {
-        if (statusOf(e) !== 404) throw e;
-        await store.write((record = before));
-      }
+    if (record) {
+      const settled = await settle<User>(record, o);
+      if (settled.user !== undefined) return { state: "signed-in", user: settled.user };
+      record = settled.record;
     }
     if (record?.kind === "locked") return { state: "locked", user: null };
 
@@ -117,7 +144,8 @@ export function ensureAccount<User = unknown>(o: ClientOptions & { register?: Re
       try {
         return { state: "signed-in", user: await login<User>(record, o) };
       } catch (e) {
-        if (statusOf(e) !== 404) throw e; // 410 (replaced elsewhere) is never signed up again
+        // Only "no account for this key" signs up again: never 410 (replaced elsewhere) or a stray 404.
+        if (!(e instanceof KeyauthHttpError && e.message === "no-account")) throw e;
       }
     } else {
       // Kept before the server hears of it: a failed sign-up retries with the same key, and a
@@ -186,12 +214,15 @@ export async function exportKey(o: ClientOptions = {}): Promise<string> {
 export function rotateKey<User = unknown>(o: ClientOptions = {}): Promise<User> {
   return exclusive(o, async () => {
     const store = storeOf(o);
-    const original = await store.read();
+    const read = await store.read();
+    if (!read) throw new KeyauthError("no-key");
+    const { record: original } = await settle(read, o); // a pending earlier rotation first
+    if (original.next) throw new KeyauthError("rotation-pending");
     const current = await heldKey(original, o);
-    const next: Held = { seed: generateSeed(), algorithm: o.algorithm ?? DEFAULT_ALGORITHM };
+    const next = { seed: generateSeed(), algorithm: o.algorithm ?? DEFAULT_ALGORITHM, at: Date.now() };
     // Kept before sending, beside the record as it was (a locked key stays locked): if the answer
     // is lost, the next ensureAccount settles which key won.
-    await store.write({ ...original!, next });
+    await store.write({ ...original, next });
     try {
       const proof = await signedChallenge(next, o);
       const user = await post<User>(o, "rotate", {
@@ -199,11 +230,12 @@ export function rotateKey<User = unknown>(o: ClientOptions = {}): Promise<User> 
         previousKey: (await seedToKeys(current.seed, current.algorithm)).publicKey,
         previousSignature: await signMessage(current.seed, rotateMessage(proof.nonce, await accountId(proof.publicKey), o.app), current.algorithm),
       });
-      await store.write({ kind: "seed", ...next });
+      await store.write({ kind: "seed", seed: next.seed, algorithm: next.algorithm });
       return user;
     } catch (e) {
-      // A refusal means the old key stands, as it was stored; a lost answer stays pending.
-      if (statusOf(e) >= 400) await store.write(original!);
+      // The server's own refusal means the old key stands, as it was stored. Anything else (no
+      // reply, a 5xx after it committed) stays pending for the next ensureAccount to settle.
+      if (refused(e)) await store.write(original);
       throw e;
     }
   });
@@ -219,6 +251,7 @@ export function lockWithPasskey(o: PasskeyOptions): Promise<void> {
     const store = storeOf(o);
     const record = await store.read();
     if (record?.kind !== "seed") throw new KeyauthError("no-key");
+    if (record.next) throw new KeyauthError("rotation-pending");
     const { createPasskeyVault, openSeed } = await import("./passkey.js");
     const { vault, prf } = await createPasskeyVault(record.seed, o);
     // The readable copy goes only once the seal opens back to the same key and the server has it.

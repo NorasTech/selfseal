@@ -325,6 +325,23 @@ describe("key rotation", () => {
     expect((await store.accountById(user.id))?.accountId).not.toBe(await accountId((await seedToKeys(seed)).publicKey));
   });
 
+  test("a leaked, retired key cannot be adopted by another account", async () => {
+    const auth = kauth();
+    const victim = await registered(auth);
+    await auth.handle(post("rotate", (await rotateBody(auth, victim.seed)).body)); // victim moves off the leaked key
+    const thief = await registered(auth);
+    // The thief's account tries to move onto the victim's retired key.
+    const { nonce } = await (await auth.handle(post("challenge", {}))).json();
+    const leaked = (await seedToKeys(victim.seed)).publicKey;
+    const res = await auth.handle(post("rotate", {
+      publicKey: leaked, nonce, signature: await signMessage(victim.seed, authMessage(nonce, "t")),
+      previousKey: (await seedToKeys(thief.seed)).publicKey,
+      previousSignature: await signMessage(thief.seed, rotateMessage(nonce, await accountId(leaked), "t")),
+    }));
+    expect([res.status, (await res.json()).error]).toEqual([410, "key-replaced"]);
+    expect((await auth.handle(post("login", await proofFor(auth, victim.seed)))).status).toBe(410);
+  });
+
   test("a key that has no account cannot rotate", async () => {
     const auth = kauth();
     expect((await auth.handle(post("rotate", (await rotateBody(auth, generateSeed())).body))).status).toBe(404);
