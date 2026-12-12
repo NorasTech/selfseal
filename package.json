@@ -46,7 +46,8 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "check:node": "bun run build && node scripts/node-check.mjs"
+    "check:node": "bun run build && node scripts/node-check.mjs",
+    "prepublishOnly": "bun run typecheck && bun test && bun run build"
   },
   "publishConfig": {
     "access": "public"
@@ -58,5 +59,14 @@
   },
   "dependencies": {
     "@noble/post-quantum": "0.8.0"
-  }
+  },
+  "keywords": [
+    "auth",
+    "accounts",
+    "passwordless",
+    "post-quantum",
+    "ml-dsa",
+    "passkey",
+    "webauthn"
+  ]
 }
