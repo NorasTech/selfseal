@@ -1,5 +1,5 @@
 // Errors carry a stable code (and the offending value as `detail`) so apps can word them in their own language.
-export type KeyauthErrorCode =
+export type SelfsealErrorCode =
   | "invalid-seed"
   | "invalid-public-key"
   | "unknown-algorithm"
@@ -14,7 +14,7 @@ export type KeyauthErrorCode =
   | "no-key"
   | "rotation-pending";
 
-const TEXT: Record<KeyauthErrorCode, (detail?: string) => string> = {
+const TEXT: Record<SelfsealErrorCode, (detail?: string) => string> = {
   "invalid-seed": () => "Invalid key: it must be 32 bytes",
   "invalid-public-key": () => "Invalid public key",
   "unknown-algorithm": (d) => `Unknown key algorithm: ${d}`,
@@ -30,10 +30,10 @@ const TEXT: Record<KeyauthErrorCode, (detail?: string) => string> = {
   "rotation-pending": () => "A key change is still being confirmed; try again in a few minutes",
 };
 
-export class KeyauthError extends Error {
-  override name = "KeyauthError";
+export class SelfsealError extends Error {
+  override name = "SelfsealError";
   constructor(
-    readonly code: KeyauthErrorCode,
+    readonly code: SelfsealErrorCode,
     readonly detail?: string,
   ) {
     super(TEXT[code](detail));

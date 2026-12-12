@@ -1,15 +1,15 @@
 // Optional backup: a passkey (WebAuthn PRF) encrypts the seed on the device; the server keeps
 // ciphertext it cannot open. Restoring on a new device needs only that passkey.
 import { fromBase64Url, toBase64Url, utf8 } from "./base64.js";
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 import type { VaultBlob } from "./server.js";
 
 type PrfResults = { prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } } };
 type AppOption = { app?: string };
 
-const prfSalt = (app = "keyauth") => utf8(`${app}-prf-salt-v1`);
+const prfSalt = (app = "selfseal") => utf8(`${app}-prf-salt-v1`);
 
-async function wrappingKey(prfOutput: BufferSource, app = "keyauth"): Promise<CryptoKey> {
+async function wrappingKey(prfOutput: BufferSource, app = "selfseal"): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey("raw", prfOutput, "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: utf8(`${app}-vault-v1`) },
@@ -48,9 +48,9 @@ async function prfFromAssertion(app: string | undefined, allowId?: ArrayBuffer):
       extensions: { prf: { eval: { first: prfSalt(app) } } } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null;
-  if (!cred) throw new KeyauthError("passkey-cancelled");
+  if (!cred) throw new SelfsealError("passkey-cancelled");
   const prf = prfOf(cred);
-  if (!prf) throw new KeyauthError("passkey-unsupported");
+  if (!prf) throw new SelfsealError("passkey-unsupported");
   return { credentialId: toBase64Url(new Uint8Array(cred.rawId)), prf };
 }
 
@@ -69,8 +69,8 @@ export async function createPasskeyVault(seed: string, o: AppOption & { rpName: 
       extensions: { prf: { eval: { first: prfSalt(o.app) } } } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null;
-  if (!cred) throw new KeyauthError("passkey-cancelled");
-  if ((cred.getClientExtensionResults() as PrfResults).prf?.enabled === false) throw new KeyauthError("passkey-unsupported");
+  if (!cred) throw new SelfsealError("passkey-cancelled");
+  if ((cred.getClientExtensionResults() as PrfResults).prf?.enabled === false) throw new SelfsealError("passkey-unsupported");
   // Some platforms only return PRF output on an assertion, not at creation.
   const prf = prfOf(cred) ?? (await prfFromAssertion(o.app, cred.rawId)).prf;
   return { vault: { credentialId: toBase64Url(new Uint8Array(cred.rawId)), ...(await sealSeed(seed, prf, o)) }, prf };

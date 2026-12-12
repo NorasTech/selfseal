@@ -1,21 +1,21 @@
 // Shared test setup: the real handler in-process, and a "browser" that calls it with a cookie jar.
 import { memorySeedStore } from "../src/client.js";
-import { createKeyauth, type KeyauthOptions } from "../src/handler.js";
+import { createSelfseal, type SelfsealOptions } from "../src/handler.js";
 import { memoryStore } from "../src/server.js";
 
 export const ORIGIN = "http://site.test";
 
 /** The handler as tests use it: memory store, the address from x-real-ip (which post() sets). */
-export const kauth = (opts: Partial<KeyauthOptions> = {}) => createKeyauth({ store: memoryStore<string>(), app: "t", trustProxy: "x-real-ip", ...opts });
+export const kauth = (opts: Partial<SelfsealOptions> = {}) => createSelfseal({ store: memoryStore<string>(), app: "t", trustProxy: "x-real-ip", ...opts });
 
-export function site(opts: Partial<KeyauthOptions> = {}) {
+export function site(opts: Partial<SelfsealOptions> = {}) {
   const store = memoryStore<string>();
-  return { store, auth: createKeyauth({ store, app: "t", trustProxy: "x-real-ip", ...opts }) };
+  return { store, auth: createSelfseal({ store, app: "t", trustProxy: "x-real-ip", ...opts }) };
 }
 
 /** A browser on ORIGIN: same-origin fetches with its own cookie jar and key store. Pass a site to share one server. */
-export function browser(opts: Partial<KeyauthOptions> | ReturnType<typeof site> = {}, origin = ORIGIN) {
-  const { store, auth } = "auth" in opts ? opts : site(opts as Partial<KeyauthOptions>);
+export function browser(opts: Partial<SelfsealOptions> | ReturnType<typeof site> = {}, origin = ORIGIN) {
+  const { store, auth } = "auth" in opts ? opts : site(opts as Partial<SelfsealOptions>);
   let cookie = "";
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers);

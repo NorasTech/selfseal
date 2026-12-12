@@ -4,7 +4,7 @@
 // running in the page (it can use the same CryptoKey) or from a copy of the browser profile (the
 // key is on that disk too). Against those, lock the seed with a passkey (client lockWithPasskey).
 import { fromBase64Url, utf8 } from "./base64.js";
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 import { ALGORITHMS, type Algorithm } from "./keys.js";
 
 export type Held = { seed: string; algorithm: Algorithm };
@@ -30,7 +30,7 @@ export interface SeedStore {
 }
 
 /** For tests and server-side rendering: nothing survives a reload. */
-export function memorySeedStore(name = "keyauth.seed"): SeedStore {
+export function memorySeedStore(name = "selfseal.seed"): SeedStore {
   let record: SeedRecord | null = null;
   return {
     name,
@@ -41,12 +41,12 @@ export function memorySeedStore(name = "keyauth.seed"): SeedStore {
 }
 
 type Sealed = { v: 1; key: CryptoKey; iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer };
-const DB = "keyauth";
+const DB = "selfseal";
 const TABLE = "records";
 
 function idb(): IDBFactory {
   const f = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
-  if (!f) throw new KeyauthError("storage-unavailable", "indexedDB");
+  if (!f) throw new SelfsealError("storage-unavailable", "indexedDB");
   return f;
 }
 
@@ -71,7 +71,7 @@ async function run<T>(mode: IDBTransactionMode, op: (t: IDBObjectStore) => IDBRe
     // A write counts only once its transaction committed.
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
-      tx.onerror = tx.onabort = () => reject(tx.error ?? new KeyauthError("storage-unavailable", "indexedDB"));
+      tx.onerror = tx.onabort = () => reject(tx.error ?? new SelfsealError("storage-unavailable", "indexedDB"));
     });
     return result;
   } finally {
@@ -86,7 +86,7 @@ const isAlgorithm = (a: unknown): a is Algorithm => (ALGORITHMS as readonly unkn
  * does and does not stop). A plaintext seed an earlier version left in localStorage under `name`
  * (with `${name}.algorithm`; none means ed25519) moves here on first read and is deleted there.
  */
-export function browserSeedStore(name = "keyauth.seed"): SeedStore {
+export function browserSeedStore(name = "selfseal.seed"): SeedStore {
   async function write(record: SeedRecord) {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -115,7 +115,7 @@ export function browserSeedStore(name = "keyauth.seed"): SeedStore {
     await write(record);
     // Delete the plaintext only once the encrypted copy reads back the same.
     const back = await readSealed();
-    if (back?.kind !== "seed" || back.seed !== seed) throw new KeyauthError("storage-unavailable", "verify");
+    if (back?.kind !== "seed" || back.seed !== seed) throw new SelfsealError("storage-unavailable", "verify");
     ls.removeItem(name);
     ls.removeItem(`${name}.algorithm`);
     return record;

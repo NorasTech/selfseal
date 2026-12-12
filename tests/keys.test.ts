@@ -4,7 +4,7 @@ import {
   authMessage,
   DEFAULT_ALGORITHM,
   generateSeed,
-  KeyauthError,
+  SelfsealError,
   parsePublicKey,
   seedToKeys,
   signMessage,
@@ -69,7 +69,7 @@ describe("keys", () => {
 
   test("ml-dsa-65 derivation is stable (HKDF of the seed into FIPS 204 keygen)", async () => {
     const { publicKey } = await seedToKeys(fixedSeed, "ml-dsa-65");
-    expect(await accountId(publicKey)).toBe("lMvQjQXy7XgRs7qSIzuFhHBKk157H2hzAF48hQ5kf4E");
+    expect(await accountId(publicKey)).toBe("YVPmF0mxkGljzVvzzIg2cpbMbFxkzAUIF_duH4PVn2c");
   });
 
   test("an untagged key is read as ed25519, so keys stored before tagging keep working", async () => {
@@ -96,12 +96,12 @@ describe("keys", () => {
 
   test("a malformed seed is rejected with a code", async () => {
     const err = await seedToKeys("short").catch((e) => e);
-    expect(err).toBeInstanceOf(KeyauthError);
+    expect(err).toBeInstanceOf(SelfsealError);
     expect(err.code).toBe("invalid-seed");
   });
 
   test("the auth message is domain-separated per app", () => {
-    expect(authMessage("n")).toBe("keyauth-auth:v1:n");
+    expect(authMessage("n")).toBe("selfseal-auth:v1:n");
     expect(authMessage("n", "legacy")).toBe("legacy-auth:v1:n");
   });
 });

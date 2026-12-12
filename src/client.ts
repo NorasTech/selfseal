@@ -1,17 +1,17 @@
 // The browser half. ensureAccount() is the whole sign-up: call it when the page loads (or on a
 // "Create account" click) and the visitor has an account, no form and no password.
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 import { accountId, ALGORITHMS, authMessage, DEFAULT_ALGORITHM, generateSeed, rotateMessage, seedToKeys, signMessage, type Algorithm } from "./keys.js";
 import { browserSeedStore, type Held, type SeedRecord, type SeedStore } from "./seed-store.js";
 
 export type ClientOptions = {
-  /** Where the app mounted its routes (createKeyauth). Default "/api/auth". */
+  /** Where the app mounted its routes (createSelfseal). Default "/api/auth". */
   basePath?: string;
-  /** Must match the server's `app` (domain separation of signatures). Default "keyauth". */
+  /** Must match the server's `app` (domain separation of signatures). Default "selfseal". */
   app?: string;
   /** Key type for accounts created here and for new keys from rotateKey. Default ml-dsa-65. */
   algorithm?: Algorithm;
-  /** Where the key is kept. Default: browserSeedStore("keyauth.seed"), encrypted in IndexedDB. */
+  /** Where the key is kept. Default: browserSeedStore("selfseal.seed"), encrypted in IndexedDB. */
   store?: SeedStore;
   fetch?: typeof fetch;
 };
@@ -20,8 +20,8 @@ export type PasskeyOptions = ClientOptions & { rpName: string; userName: string 
 
 export type AccountState<User> = { state: "created" | "signed-in"; user: User } | { state: "locked"; user: null };
 
-export class KeyauthHttpError extends Error {
-  override name = "KeyauthHttpError";
+export class SelfsealHttpError extends Error {
+  override name = "SelfsealHttpError";
   constructor(
     message: string,
     readonly status: number,
@@ -43,11 +43,11 @@ async function post<T>(o: ClientOptions, route: string, body?: unknown): Promise
     signal: AbortSignal.timeout(15_000),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new KeyauthHttpError(typeof data?.error === "string" ? data.error : `HTTP ${res.status}`, res.status, data);
+  if (!res.ok) throw new SelfsealHttpError(typeof data?.error === "string" ? data.error : `HTTP ${res.status}`, res.status, data);
   return data as T;
 }
 
-const statusOf = (e: unknown) => (e instanceof KeyauthHttpError ? e.status : 0);
+const statusOf = (e: unknown) => (e instanceof SelfsealHttpError ? e.status : 0);
 
 async function signedChallenge({ seed, algorithm }: Held, o: ClientOptions) {
   const { publicKey } = await seedToKeys(seed, algorithm);
@@ -106,7 +106,7 @@ async function settle<User>(record: SeedRecord, o: ClientOptions): Promise<{ rec
     await storeOf(o).write(promoted);
     return { record: promoted, user };
   } catch (e) {
-    if (!(e instanceof KeyauthHttpError && e.message === "no-account")) throw e;
+    if (!(e instanceof SelfsealHttpError && e.message === "no-account")) throw e;
     if (Date.now() - next.at < PENDING_MS) return { record };
     await storeOf(o).write(before);
     return { record: before };
@@ -123,7 +123,7 @@ export async function hasAccount(o: ClientOptions = {}): Promise<boolean> {
  * signing nothing. `register` adds fields to the sign-up body (a bot-check token, a name). A key
  * locked with a passkey is never opened here, since that needs a click: the state is "locked";
  * call unlock() from a button. Concurrent calls, in this page or other tabs, share one outcome.
- * A key replaced from another device throws KeyauthHttpError 410 "key-replaced".
+ * A key replaced from another device throws SelfsealHttpError 410 "key-replaced".
  */
 export function ensureAccount<User = unknown>(o: ClientOptions & { register?: Record<string, unknown> } = {}): Promise<AccountState<User>> {
   return shared(o, async () => {
@@ -145,7 +145,7 @@ export function ensureAccount<User = unknown>(o: ClientOptions & { register?: Re
         return { state: "signed-in", user: await login<User>(record, o) };
       } catch (e) {
         // Only "no account for this key" signs up again: never 410 (replaced elsewhere) or a stray 404.
-        if (!(e instanceof KeyauthHttpError && e.message === "no-account")) throw e;
+        if (!(e instanceof SelfsealHttpError && e.message === "no-account")) throw e;
       }
     } else {
       // Kept before the server hears of it: a failed sign-up retries with the same key, and a
@@ -169,7 +169,7 @@ async function loginAnyAlgorithm<User>(seed: string, o: ClientOptions): Promise<
       if (statusOf(e) !== 404 || i === order.length - 1) throw e;
     }
   }
-  throw new KeyauthError("no-key"); // unreachable: the loop returns or throws
+  throw new SelfsealError("no-key"); // unreachable: the loop returns or throws
 }
 
 /**
@@ -194,7 +194,7 @@ export async function signOut(o: ClientOptions = {}): Promise<void> {
 }
 
 async function heldKey(record: SeedRecord | null, o: ClientOptions): Promise<Held> {
-  if (!record) throw new KeyauthError("no-key");
+  if (!record) throw new SelfsealError("no-key");
   if (record.kind === "seed") return { seed: record.seed, algorithm: record.algorithm };
   const { openWithPasskey } = await import("./passkey.js");
   return { seed: await openWithPasskey(record, o), algorithm: record.algorithm };
@@ -215,9 +215,9 @@ export function rotateKey<User = unknown>(o: ClientOptions = {}): Promise<User> 
   return exclusive(o, async () => {
     const store = storeOf(o);
     const read = await store.read();
-    if (!read) throw new KeyauthError("no-key");
+    if (!read) throw new SelfsealError("no-key");
     const { record: original } = await settle(read, o); // a pending earlier rotation first
-    if (original.next) throw new KeyauthError("rotation-pending");
+    if (original.next) throw new SelfsealError("rotation-pending");
     const current = await heldKey(original, o);
     const next = { seed: generateSeed(), algorithm: o.algorithm ?? DEFAULT_ALGORITHM, at: Date.now() };
     // Kept before sending, beside the record as it was (a locked key stays locked): if the answer
@@ -250,12 +250,12 @@ export function lockWithPasskey(o: PasskeyOptions): Promise<void> {
   return exclusive(o, async () => {
     const store = storeOf(o);
     const record = await store.read();
-    if (record?.kind !== "seed") throw new KeyauthError("no-key");
-    if (record.next) throw new KeyauthError("rotation-pending");
+    if (record?.kind !== "seed") throw new SelfsealError("no-key");
+    if (record.next) throw new SelfsealError("rotation-pending");
     const { createPasskeyVault, openSeed } = await import("./passkey.js");
     const { vault, prf } = await createPasskeyVault(record.seed, o);
     // The readable copy goes only once the seal opens back to the same key and the server has it.
-    if ((await openSeed(vault, prf, o)) !== record.seed) throw new KeyauthError("invalid-vault", "verify");
+    if ((await openSeed(vault, prf, o)) !== record.seed) throw new SelfsealError("invalid-vault", "verify");
     await post(o, "vault", vault);
     await store.write({ kind: "locked", algorithm: record.algorithm, ...vault });
   });
@@ -265,7 +265,7 @@ export function lockWithPasskey(o: PasskeyOptions): Promise<void> {
 export function unlock<User = unknown>(o: ClientOptions = {}): Promise<User> {
   return exclusive(o, async () => {
     const record = await storeOf(o).read();
-    if (record?.kind !== "locked") throw new KeyauthError("no-key");
+    if (record?.kind !== "locked") throw new SelfsealError("no-key");
     return login<User>(await heldKey(record, o), o);
   });
 }
@@ -285,5 +285,5 @@ export function restoreWithPasskey<User = unknown>(o: ClientOptions = {}): Promi
   });
 }
 
-export { KeyauthError };
+export { SelfsealError };
 export { browserSeedStore, memorySeedStore, type SeedRecord, type SeedStore } from "./seed-store.js";

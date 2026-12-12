@@ -1,5 +1,5 @@
 export { toBase64Url, fromBase64Url } from "./base64.js";
-export { KeyauthError, type KeyauthErrorCode } from "./errors.js";
+export { SelfsealError, type SelfsealErrorCode } from "./errors.js";
 export {
   accountId,
   ALGORITHMS,

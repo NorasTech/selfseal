@@ -3,7 +3,7 @@
 // conversion is lossless and a typo or swapped word is caught before it can sign in.
 
 import { BIP39_ENGLISH } from "./bip39-english.js";
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 import { fromBase64Url, toBase64Url } from "./base64.js";
 
 export const PHRASE_WORDS = 24;
@@ -15,7 +15,7 @@ async function checksumByte(entropy: Uint8Array<ArrayBuffer>): Promise<number> {
 
 export async function seedToWords(seed: string): Promise<string[]> {
   const entropy = fromBase64Url(seed.trim());
-  if (entropy.length !== 32) throw new KeyauthError("invalid-seed");
+  if (entropy.length !== 32) throw new SelfsealError("invalid-seed");
   const bytes = [...entropy, await checksumByte(entropy)];
   const out: string[] = [];
   let acc = 0;
@@ -44,14 +44,14 @@ function tokens(text: string): string[] {
 export async function wordsToSeed(text: string): Promise<string> {
   const list = tokens(text);
   if (list.length !== PHRASE_WORDS) {
-    throw new KeyauthError("phrase-length", String(list.length));
+    throw new SelfsealError("phrase-length", String(list.length));
   }
   const bytes: number[] = [];
   let acc = 0;
   let bits = 0;
   for (const w of list) {
     const i = INDEX.get(w);
-    if (i === undefined) throw new KeyauthError("phrase-unknown-word", w);
+    if (i === undefined) throw new SelfsealError("phrase-unknown-word", w);
     acc = (acc << 11) | i;
     bits += 11;
     while (bits >= 8) {
@@ -62,7 +62,7 @@ export async function wordsToSeed(text: string): Promise<string> {
   }
   const entropy = new Uint8Array(bytes.slice(0, 32));
   if (bytes[32] !== (await checksumByte(entropy))) {
-    throw new KeyauthError("phrase-checksum");
+    throw new SelfsealError("phrase-checksum");
   }
   return toBase64Url(entropy);
 }

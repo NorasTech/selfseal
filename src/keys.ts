@@ -3,7 +3,7 @@
 // same 24 words work whatever the account type.
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { fromBase64Url, sha256, toBase64Url, utf8 } from "./base64.js";
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 
 export const ALGORITHMS = ["ml-dsa-65", "ed25519"] as const;
 export type Algorithm = (typeof ALGORITHMS)[number];
@@ -15,12 +15,12 @@ const SIGNATURE_BYTES: Record<Algorithm, number> = { "ml-dsa-65": 3309, ed25519:
 const PKCS8_ED25519_PREFIX = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
 
 /** Domain-separated so a signature can never be replayed as anything but a sign-in to this app. */
-export function authMessage(nonce: string, app = "keyauth"): string {
+export function authMessage(nonce: string, app = "selfseal"): string {
   return `${app}-auth:v1:${nonce}`;
 }
 
 /** What the current key signs to hand its account to `nextAccountId`. */
-export function rotateMessage(nonce: string, nextAccountId: string, app = "keyauth"): string {
+export function rotateMessage(nonce: string, nextAccountId: string, app = "selfseal"): string {
   return `${app}-rotate:v1:${nonce}:${nextAccountId}`;
 }
 
@@ -33,14 +33,14 @@ function seedBytes(seed: string): Uint8Array<ArrayBuffer> {
   try {
     raw = fromBase64Url(seed.trim());
   } catch {
-    throw new KeyauthError("invalid-seed");
+    throw new SelfsealError("invalid-seed");
   }
-  if (raw.length !== 32) throw new KeyauthError("invalid-seed");
+  if (raw.length !== 32) throw new SelfsealError("invalid-seed");
   return raw;
 }
 
 const checkAlgorithm = (a: string): Algorithm => {
-  if (!(ALGORITHMS as readonly string[]).includes(a)) throw new KeyauthError("unknown-algorithm", a);
+  if (!(ALGORITHMS as readonly string[]).includes(a)) throw new SelfsealError("unknown-algorithm", a);
   return a as Algorithm;
 };
 
@@ -55,7 +55,7 @@ async function ed25519Key(seed: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
 // ML-DSA gets its own 32 bytes through HKDF, so no algorithm ever sees another's key material.
 async function mlDsaKeys(seed: Uint8Array<ArrayBuffer>) {
   const base = await crypto.subtle.importKey("raw", seed, "HKDF", false, ["deriveBits"]);
-  const xi = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: utf8("keyauth/ml-dsa-65/v1") }, base, 256);
+  const xi = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: utf8("selfseal/ml-dsa-65/v1") }, base, 256);
   return ml_dsa65.keygen(new Uint8Array(xi));
 }
 
@@ -87,9 +87,9 @@ export function parsePublicKey(publicKey: string): { algorithm: Algorithm; bytes
   try {
     bytes = fromBase64Url(publicKey.slice(at + 1));
   } catch {
-    throw new KeyauthError("invalid-public-key");
+    throw new SelfsealError("invalid-public-key");
   }
-  if (bytes.length !== PUBLIC_KEY_BYTES[algorithm]) throw new KeyauthError("invalid-public-key");
+  if (bytes.length !== PUBLIC_KEY_BYTES[algorithm]) throw new SelfsealError("invalid-public-key");
   return { algorithm, bytes };
 }
 

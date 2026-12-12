@@ -2,7 +2,7 @@
 // workers. One handler serves every POST {basePath}/… route the client calls, with the HTTP-side
 // defenses on: same-origin cookie flows, JSON only, a body cap, __Host- cookies, rate limits.
 import { randomToken } from "./base64.js";
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 import {
   createChallenge,
   proveRotation,
@@ -22,7 +22,7 @@ export type Bucket = "challenge" | "register" | "login";
 /** Returns 0 to allow, or the seconds until the caller may try again. */
 export type Limiter = (bucket: Bucket, key: string) => number | Promise<number>;
 
-export type KeyauthOptions = {
+export type SelfsealOptions = {
   store: ChallengeStore & SessionStore<string> & AccountStore & VaultStore<string>;
   /** Domain separation for signatures; the client passes the same value. */
   app: string;
@@ -109,10 +109,10 @@ const fail = (error: string, status: number, headers?: HeadersInit) => json({ er
 
 // Behind a TLS-terminating proxy the request URL says http; the proxy's header says what the browser used.
 const isHttps = (r: Request) => new URL(r.url).protocol === "https:" || r.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
-// Over https only the __Host- name counts: a sibling subdomain can plant a plain "keyauth" cookie
+// Over https only the __Host- name counts: a sibling subdomain can plant a plain "selfseal" cookie
 // on this host, but not a __Host- one.
 function readCookie(r: Request, https = isHttps(r)): string | null {
-  const name = https ? "__Host-keyauth" : "keyauth";
+  const name = https ? "__Host-selfseal" : "selfseal";
   for (const part of (r.headers.get("cookie") ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
     if (k === name && v.join("=")) return v.join("=");
@@ -124,16 +124,16 @@ function cookie(name: string, value: string, maxAgeSec: number, secure: boolean)
   return `${name}=${value}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
 }
 const setCookie = (r: Request, token: string, maxAgeSec: number) =>
-  isHttps(r) ? cookie("__Host-keyauth", token, maxAgeSec, true) : cookie("keyauth", token, maxAgeSec, false);
+  isHttps(r) ? cookie("__Host-selfseal", token, maxAgeSec, true) : cookie("selfseal", token, maxAgeSec, false);
 const clearCookies = (r: Request): [string, string][] => [
-  ["set-cookie", cookie("__Host-keyauth", "", 0, true)],
-  ["set-cookie", cookie("keyauth", "", 0, isHttps(r))],
+  ["set-cookie", cookie("__Host-selfseal", "", 0, true)],
+  ["set-cookie", cookie("selfseal", "", 0, isHttps(r))],
 ];
 const bearerOf = (r: Request) => /^Bearer\s+(\S+)$/.exec(r.headers.get("authorization") ?? "")?.[1] ?? null;
 
 const ROUTES = new Set(["challenge", "session", "register", "login", "rotate", "logout", "vault", "vault/open"]);
 
-export function createKeyauth(o: KeyauthOptions) {
+export function createSelfseal(o: SelfsealOptions) {
   const basePath = (o.basePath ?? "/api/auth").replace(/\/$/, "");
   const ttl = o.sessionTtlMs ?? SESSION_TTL_MS;
   const limit = o.rateLimit === false ? null : (o.rateLimit ?? memoryLimiter());
@@ -169,7 +169,7 @@ export function createKeyauth(o: KeyauthOptions) {
     // One shared bucket would let anyone lock everyone out, and none would be no limit at all: say so.
     if (!key)
       throw new Error(
-        "keyauth: rate limits need the client address. Behind a proxy pass trustProxy (the header it sets); under Bun.serve pass the server: auth.handle(req, server); or turn limits off with rateLimit: false.",
+        "selfseal: rate limits need the client address. Behind a proxy pass trustProxy (the header it sets); under Bun.serve pass the server: auth.handle(req, server); or turn limits off with rateLimit: false.",
       );
     const wait = await limit(bucket, key);
     return wait > 0 ? fail("rate-limited", 429, { "retry-after": String(wait) }) : null;
@@ -239,7 +239,7 @@ export function createKeyauth(o: KeyauthOptions) {
         try {
           await putVault(o.store, account.id, body);
         } catch (e) {
-          if (e instanceof KeyauthError) return fail(e.code, e.code === "vault-owned" ? 409 : 400);
+          if (e instanceof SelfsealError) return fail(e.code, e.code === "vault-owned" ? 409 : 400);
           throw e;
         }
         return json({ ok: true });

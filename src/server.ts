@@ -1,7 +1,7 @@
 // The server half: one-time challenges, proof of key, sessions and passkey vaults, over storage
 // you provide (three small async interfaces; any database fits). Isomorphic WebCrypto, no node: imports.
 import { randomToken, sha256 } from "./base64.js";
-import { KeyauthError } from "./errors.js";
+import { SelfsealError } from "./errors.js";
 import { accountId, authMessage, canonicalPublicKey, rotateMessage, verifySignature } from "./keys.js";
 
 export type UserId = string | number;
@@ -122,12 +122,12 @@ export async function endSession(store: SessionStore, token: string): Promise<vo
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const LIMITS = { credentialId: 1024, iv: 32, ciphertext: 512 } as const;
 
-/** Validates a passkey vault posted by the client; throws KeyauthError "invalid-vault" with the field as detail. */
+/** Validates a passkey vault posted by the client; throws SelfsealError "invalid-vault" with the field as detail. */
 export function checkVaultBlob(input: unknown): VaultBlob {
   const b = (input ?? {}) as Record<string, unknown>;
   for (const [field, max] of Object.entries(LIMITS)) {
     const v = b[field];
-    if (typeof v !== "string" || !B64URL.test(v) || v.length > max) throw new KeyauthError("invalid-vault", field);
+    if (typeof v !== "string" || !B64URL.test(v) || v.length > max) throw new SelfsealError("invalid-vault", field);
   }
   return { credentialId: b.credentialId as string, iv: b.iv as string, ciphertext: b.ciphertext as string };
 }
@@ -136,7 +136,7 @@ export function checkVaultBlob(input: unknown): VaultBlob {
 export async function putVault<U extends UserId>(store: VaultStore<U>, userId: U, input: unknown, { now = Date.now }: Clock = {}): Promise<void> {
   const vault = checkVaultBlob(input);
   const owner = await store.vaultOwner(vault.credentialId);
-  if (owner !== null && owner !== userId) throw new KeyauthError("vault-owned");
+  if (owner !== null && owner !== userId) throw new SelfsealError("vault-owned");
   await store.saveVault(vault, userId, now());
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ensureAccount, exportKey, hasAccount, KeyauthHttpError, rotateKey, signIn, signOut, type SeedStore } from "../src/client.js";
+import { ensureAccount, exportKey, hasAccount, SelfsealHttpError, rotateKey, signIn, signOut, type SeedStore } from "../src/client.js";
 import { accountId, generateSeed, seedToKeys } from "../src/index.js";
 import { seedToWords } from "../src/recovery-phrase.js";
 import { browser, site } from "./helpers.js";
@@ -85,7 +85,7 @@ describe("moving between devices", () => {
 
   test("an unknown key is refused and nothing is stored", async () => {
     const b = browser();
-    const err = (await signIn(generateSeed(), b.client).catch((e) => e)) as KeyauthHttpError;
+    const err = (await signIn(generateSeed(), b.client).catch((e) => e)) as SelfsealHttpError;
     expect(err.status).toBe(404);
     expect(await b.seeds.read()).toBeNull();
   });
@@ -114,7 +114,7 @@ describe("key rotation", () => {
     expect(await idOf(a)).toBe(user!.id);
 
     // The other device's session ended and its key is refused, not re-registered.
-    const err = (await ensureAccount(other.client).catch((e) => e)) as KeyauthHttpError;
+    const err = (await ensureAccount(other.client).catch((e) => e)) as SelfsealHttpError;
     expect([err.status, err.message]).toEqual([410, "key-replaced"]);
     expect(s.store.size().accounts).toBe(1);
   });

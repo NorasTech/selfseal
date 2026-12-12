@@ -14,7 +14,7 @@ describe("sqliteStore (bun:sqlite)", () => {
     const db = new Database(":memory:");
     sqliteStore(db);
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
-    expect(names).toEqual(["keyauth_accounts", "keyauth_challenges", "keyauth_retired_keys", "keyauth_sessions", "keyauth_vaults"]);
+    expect(names).toEqual(["selfseal_accounts", "selfseal_challenges", "selfseal_retired_keys", "selfseal_sessions", "selfseal_vaults"]);
   });
 
   test("opening twice on the same database is safe", () => {

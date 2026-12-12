@@ -8,7 +8,7 @@ export type SqliteDatabase = { exec(sql: string): unknown; prepare(sql: string):
 
 export type SqliteStore = ChallengeStore & SessionStore<string> & VaultStore<string> & AccountStore;
 
-export function sqliteStore(db: SqliteDatabase, { prefix = "keyauth_" }: { prefix?: string } = {}): SqliteStore {
+export function sqliteStore(db: SqliteDatabase, { prefix = "selfseal_" }: { prefix?: string } = {}): SqliteStore {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(prefix)) throw new TypeError("prefix must be a plain SQL identifier");
   const t = (name: string) => `${prefix}${name}`;
   // Several processes (a rolling deploy) share the file: readers don't block the writer, writers wait.

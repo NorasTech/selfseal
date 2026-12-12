@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { ensureAccount, exportKey, signIn, signOut } from "../src/client.js";
-import { createKeyauth, memoryLimiter } from "../src/handler.js";
+import { createSelfseal, memoryLimiter } from "../src/handler.js";
 import { accountId, authMessage, generateSeed, rotateMessage, seedToKeys, signMessage } from "../src/index.js";
 import { memoryStore } from "../src/server.js";
 import { browser, kauth, ORIGIN, post } from "./helpers.js";
 
-async function proofBody(auth: ReturnType<typeof createKeyauth>, extra: Record<string, unknown> = {}) {
+async function proofBody(auth: ReturnType<typeof createSelfseal>, extra: Record<string, unknown> = {}) {
   const seed = generateSeed();
   const { publicKey } = await seedToKeys(seed);
   const { nonce } = await (await auth.handle(post("challenge", {}))).json();
@@ -68,7 +68,7 @@ describe("cookies", () => {
     const auth = kauth();
     const res = await auth.handle(post("register", await proofBody(auth), {}, "https://site.test"));
     const c = res.headers.get("set-cookie")!;
-    expect(c).toMatch(/^__Host-keyauth=[A-Za-z0-9_-]{43};/);
+    expect(c).toMatch(/^__Host-selfseal=[A-Za-z0-9_-]{43};/);
     for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age="]) expect(c).toContain(part);
     expect(c).not.toContain("Domain");
   });
@@ -82,7 +82,7 @@ describe("cookies", () => {
   test("on plain http (local development) the cookie works without Secure", async () => {
     const auth = kauth();
     const c = (await auth.handle(post("register", await proofBody(auth)))).headers.get("set-cookie")!;
-    expect(c).toMatch(/^keyauth=/);
+    expect(c).toMatch(/^selfseal=/);
     expect(c).not.toContain("Secure");
   });
 });
@@ -162,7 +162,7 @@ describe("request checks", () => {
 
 describe("rate limits", () => {
   test("with no trusted address the handler fails loudly instead of limiting nobody or everybody", async () => {
-    const plain = createKeyauth({ store: memoryStore<string>(), app: "t" });
+    const plain = createSelfseal({ store: memoryStore<string>(), app: "t" });
     await expect(plain.handle(post("challenge", {}, { "x-forwarded-for": "6.6.6.6", "cf-connecting-ip": "6.6.6.6" }))).rejects.toThrow(/trustProxy/);
   });
 
@@ -249,7 +249,7 @@ describe("sessions", () => {
     // Without it the scheme is unknown, so only the __Host- name counts: a plantable plain cookie never does.
     expect(await auth.account(new Headers({ cookie }))).toBeNull();
     expect(await auth.account(new Headers({ cookie, "x-forwarded-proto": "https" }))).toBeNull();
-    const secure = cookie.replace(/^keyauth=/, "__Host-keyauth=");
+    const secure = cookie.replace(/^selfseal=/, "__Host-selfseal=");
     expect((await auth.account(new Headers({ cookie: secure })))?.id).toBeString();
     expect((await auth.account(new Headers({ cookie: secure, "x-forwarded-proto": "https" })))?.id).toBeString();
   });
@@ -257,18 +257,18 @@ describe("sessions", () => {
   test("over https a plain-named cookie (plantable from a subdomain) is ignored; logout clears both names", async () => {
     const auth = kauth({ rateLimit: false });
     const cookie = (await auth.handle(post("register", await proofBody(auth)))).headers.get("set-cookie")!.split(";")[0];
-    expect(cookie.startsWith("keyauth=")).toBe(true);
+    expect(cookie.startsWith("selfseal=")).toBe(true);
     expect(await auth.account(new Request(`${ORIGIN}/`, { headers: { cookie, "x-forwarded-proto": "https" } }))).toBeNull();
     const out = await auth.handle(post("logout", {}, { cookie }));
     const cleared = out.headers.getSetCookie();
-    expect(cleared.some((c) => c.startsWith("keyauth=;"))).toBe(true);
-    expect(cleared.some((c) => c.startsWith("__Host-keyauth=;"))).toBe(true);
+    expect(cleared.some((c) => c.startsWith("selfseal=;"))).toBe(true);
+    expect(cleared.some((c) => c.startsWith("__Host-selfseal=;"))).toBe(true);
     expect(await auth.account(new Request(`${ORIGIN}/`, { headers: { cookie } }))).toBeNull();
   });
 });
 
 describe("key rotation", () => {
-  async function rotateBody(auth: ReturnType<typeof createKeyauth>, oldSeed: string, oldAlg: "ed25519" | "ml-dsa-65" = "ml-dsa-65") {
+  async function rotateBody(auth: ReturnType<typeof createSelfseal>, oldSeed: string, oldAlg: "ed25519" | "ml-dsa-65" = "ml-dsa-65") {
     const next = generateSeed();
     const { publicKey } = await seedToKeys(next);
     const { nonce } = await (await auth.handle(post("challenge", {}))).json();
@@ -284,7 +284,7 @@ describe("key rotation", () => {
     };
   }
 
-  async function registered(auth: ReturnType<typeof createKeyauth>, alg: "ed25519" | "ml-dsa-65" = "ml-dsa-65") {
+  async function registered(auth: ReturnType<typeof createSelfseal>, alg: "ed25519" | "ml-dsa-65" = "ml-dsa-65") {
     const seed = generateSeed();
     const { nonce } = await (await auth.handle(post("challenge", {}))).json();
     const res = await auth.handle(post("register", { publicKey: (await seedToKeys(seed, alg)).publicKey, nonce, signature: await signMessage(seed, authMessage(nonce, "t"), alg) }));
@@ -400,7 +400,7 @@ describe("tokens for clients without cookies (extensions, apps)", () => {
   });
 });
 
-async function proofFor(auth: ReturnType<typeof createKeyauth>, seed: string) {
+async function proofFor(auth: ReturnType<typeof createSelfseal>, seed: string) {
   const { nonce } = await (await auth.handle(post("challenge", {}))).json();
   return { publicKey: (await seedToKeys(seed)).publicKey, nonce, signature: await signMessage(seed, authMessage(nonce, "t")) };
 }
