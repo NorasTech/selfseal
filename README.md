@@ -78,7 +78,7 @@ The lower-level functions (`createChallenge`, `proveKey`, `proveRotation`, `crea
 
 | | |
 |---|---|
-| `ensureAccount(opts)` | sign in, or create the account on the first visit; `{ state: "created" \| "signed-in", user }` or `{ state: "locked" }` |
+| `ensureAccount(opts)` | sign in, or create the account on the first visit; returns `{ state, user }`, state being `created`, `signed-in` or `locked` |
 | `hasAccount(opts)` | this browser holds a key (for one-click sign-up) |
 | `signIn(keyOrWords, opts)` | another device: the key or its 24 words (either algorithm) |
 | `signOut(opts)` | ends the session and forgets the key here |
