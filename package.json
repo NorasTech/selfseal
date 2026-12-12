@@ -68,5 +68,13 @@
     "ml-dsa",
     "passkey",
     "webauthn"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NorasTech/selfseal.git"
+  },
+  "homepage": "https://github.com/NorasTech/selfseal#readme",
+  "bugs": {
+    "url": "https://github.com/NorasTech/selfseal/issues"
+  }
 }
